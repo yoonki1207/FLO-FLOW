@@ -1,0 +1,5 @@
+.DS_Store
+
+# User notes live outside the repo at ~/orca/projects/FLO-FLOW-tmp/.
+# This keeps an accidental in-repo tmp/ out of git.
+tmp/
