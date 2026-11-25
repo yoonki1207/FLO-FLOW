@@ -7,3 +7,13 @@ tmp/
 # Research output (reports and their source notes) stays local.
 reports/
 research_notes/
+
+# Secrets never go into git.
+.env
+.env.*
+*.env
+secrets/
+*.pem
+*.key
+*.p12
+*.pfx
