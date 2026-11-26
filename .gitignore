@@ -8,6 +8,9 @@ tmp/
 reports/
 research_notes/
 
+# Personal planning memo for the transcoding mini project stays local.
+docs/transcoding-mini-project.md
+
 # Secrets never go into git.
 .env
 .env.*
