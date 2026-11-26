@@ -1,0 +1,17 @@
+# Each value reads an environment variable and falls back to the local Compose default.
+spring:
+  application:
+    name: transcoder-worker
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:transcoder}
+    password: ${RABBITMQ_PASSWORD:transcoder-local}
+
+server:
+  port: 8081
+
+management:
+  endpoint:
+    health:
+      show-details: always

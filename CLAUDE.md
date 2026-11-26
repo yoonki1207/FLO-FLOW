@@ -2,15 +2,47 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Current state
+## Projects
 
-There is no source code, build system, or test suite yet, so there are no build, lint, or test commands to run.
+The repo root covers the whole FLO-FLOW effort. Each project gets its own folder under `src/`, with its build files and config inside that folder.
 
-Update this file once code lands. Add the real build, lint, and test commands (including how to run a single test) and a short overview of the architecture.
+### `src/transcoder/`: transcoding mini project
+
+The goal is a small pipeline: upload an audio file, pass a job through a queue, transcode it with FFmpeg into several AAC bitrates and HLS segments, store the results in S3, and report job status. Only the skeleton exists so far: two Spring Boot apps with no features, connected to local infrastructure.
+
+Stack: Java 21, Spring Boot 4.2, Gradle with the Groovy DSL (use the wrapper; Gradle is not installed globally), RabbitMQ 4, MySQL 8.4, MinIO for the S3 API, Testcontainers.
+
+Modules:
+
+- `common` is a plain Java library shared by both apps. Queue message types go here.
+- `api` is a Spring Boot app on port 8080 for the upload and job status APIs. It owns the database schema through Flyway migrations in `api/src/main/resources/db/migration`.
+- `worker` is a Spring Boot app on port 8081 that will consume jobs and run FFmpeg. It has no database access yet. Whether it writes job status to MySQL or reports back over the queue is still undecided.
+
+Run these from `src/transcoder`:
+
+- `docker compose up -d --wait` starts RabbitMQ, MySQL, and MinIO. `docker compose down` stops them and keeps the data; add `-v` to delete the data too.
+- `./gradlew build` compiles everything and runs all tests. The tests use Testcontainers, so Docker must be running.
+- `./gradlew :api:test --tests 'io.github.yoonki1207.floflow.api.ApiApplicationTests'` runs one test class. Append `.methodName` to run one test.
+- `./gradlew :api:bootRun` and `./gradlew :worker:bootRun` run an app against the Compose infrastructure.
+- `curl localhost:8080/actuator/health` (api) and `curl localhost:8081/actuator/health` (worker) show whether each app reaches its infrastructure.
+
+There is no lint step yet.
+
+Local ports:
+
+| Service | Host port |
+|---|---|
+| api | 8080 |
+| worker | 8081 |
+| RabbitMQ | 5672 (AMQP), 15672 (management UI) |
+| MySQL | 3307, because a local MySQL already uses 3306 |
+| MinIO | 9000 (S3 API), 9001 (web console) |
+
+Local accounts and passwords are throwaway defaults written in `compose.yaml` and each `application.yaml`, and listed in `env.example`. Docker Compose also reads an env file next to `compose.yaml` if the user creates one; the Secrets rules below still apply to it.
 
 ## Folder layout
 
-- `src/` holds the project code.
+- `src/` holds one folder per project. See Projects above.
 - `docs/` holds plans and other project documents.
 - `ref/` holds reference material. Large binaries (PDFs, images, video) belong in `.gitignore`, not in git history.
 - `~/orca/projects/FLO-FLOW-tmp/` holds the user's notes and miscellany for this project. It is not a separate project, even though it sits next to the other projects in `~/orca/projects/`; it belongs to FLO-FLOW and has its own `CLAUDE.md` saying so. It sits outside the repo on purpose so every worktree sees the same notes and none are lost when a worktree is removed. It is the user's space: do not create, edit, move, or delete files there unless asked, and never treat it as disposable.
