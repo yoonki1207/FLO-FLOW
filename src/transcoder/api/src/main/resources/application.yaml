@@ -1,0 +1,26 @@
+# Each value reads an environment variable and falls back to the local Compose default.
+spring:
+  application:
+    name: transcoder-api
+  datasource:
+    url: ${DB_URL:jdbc:mysql://localhost:3307/transcoder}
+    username: ${DB_USERNAME:transcoder}
+    password: ${DB_PASSWORD:transcoder-local}
+  jpa:
+    open-in-view: false
+    hibernate:
+      # Flyway owns the schema. Hibernate only checks that entities match it.
+      ddl-auto: validate
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:transcoder}
+    password: ${RABBITMQ_PASSWORD:transcoder-local}
+
+server:
+  port: 8080
+
+management:
+  endpoint:
+    health:
+      show-details: always
