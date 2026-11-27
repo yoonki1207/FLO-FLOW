@@ -8,7 +8,7 @@ The repo root covers the whole FLO-FLOW effort. Each project gets its own folder
 
 ### `src/transcoder/`: transcoding mini project
 
-The goal is a small pipeline: upload an audio file, pass a job through a queue, transcode it with FFmpeg into several AAC bitrates and HLS segments, store the results in S3, and report job status. Only the skeleton exists so far: two Spring Boot apps with no features, connected to local infrastructure.
+The goal is a small pipeline: upload an audio file, pass a job through a queue, transcode it with FFmpeg into several AAC bitrates and HLS segments, store the results in S3, and report job status. It is at an early stage. Both Spring Boot apps connect to local infrastructure, and the only feature is `POST /api/v1/uploads` in `api`, which returns the uploaded file's name and size without storing it.
 
 Stack: Java 21, Spring Boot 4.2, Gradle with the Groovy DSL (use the wrapper; Gradle is not installed globally), RabbitMQ 4, MySQL 8.4, MinIO for the S3 API, Testcontainers.
 
@@ -17,6 +17,8 @@ Modules:
 - `common` is a plain Java library shared by both apps. Queue message types go here.
 - `api` is a Spring Boot app on port 8080 for the upload and job status APIs. It owns the database schema through Flyway migrations in `api/src/main/resources/db/migration`.
 - `worker` is a Spring Boot app on port 8081 that will consume jobs and run FFmpeg. It has no database access yet. Whether it writes job status to MySQL or reports back over the queue is still undecided.
+
+Inside each app, packages are split by layer: `controller`, `service`, `repository`, and `dto` for request and response types. Create a layer's package when its first class arrives, not before. Tests mirror the package of the class they test.
 
 Run these from `src/transcoder`:
 
