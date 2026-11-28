@@ -21,6 +21,11 @@ spring:
     port: ${RABBITMQ_PORT:5672}
     username: ${RABBITMQ_USERNAME:transcoder}
     password: ${RABBITMQ_PASSWORD:transcoder-local}
+    listener:
+      simple:
+        retry:
+          # A message that fails is tried again a few times, then dropped instead of looping forever.
+          enabled: true
   servlet:
     multipart:
       # One audio file per upload, up to 1 GB.

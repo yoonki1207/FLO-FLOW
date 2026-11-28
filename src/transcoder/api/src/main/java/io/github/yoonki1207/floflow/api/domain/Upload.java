@@ -25,18 +25,37 @@ public class Upload {
 
     private long sizeBytes;
 
+    @Enumerated(EnumType.STRING)
+    private UploadStatus status;
+
+    private String failureReason;
+
     private Instant createdAt;
 
     /** JPA needs a no-argument constructor to build objects from rows. */
     protected Upload() {
     }
 
+    /** A new upload starts as {@link UploadStatus#PENDING}. */
     public Upload(UUID id, String originalFilename, AudioFormat format, long sizeBytes, Instant createdAt) {
         this.id = id;
         this.originalFilename = originalFilename;
         this.format = format;
         this.sizeBytes = sizeBytes;
+        this.status = UploadStatus.PENDING;
         this.createdAt = createdAt;
+    }
+
+    /** The worker's check passed. */
+    public void markReady() {
+        this.status = UploadStatus.READY;
+        this.failureReason = null;
+    }
+
+    /** The worker's check failed for the given reason. */
+    public void reject(String reason) {
+        this.status = UploadStatus.REJECTED;
+        this.failureReason = reason;
     }
 
     public UUID getId() {
@@ -53,6 +72,14 @@ public class Upload {
 
     public long getSizeBytes() {
         return sizeBytes;
+    }
+
+    public UploadStatus getStatus() {
+        return status;
+    }
+
+    public String getFailureReason() {
+        return failureReason;
     }
 
     public Instant getCreatedAt() {

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -11,15 +12,21 @@ import static org.mockito.Mockito.when;
 import io.github.yoonki1207.floflow.api.config.S3Properties;
 import io.github.yoonki1207.floflow.api.domain.AudioFormat;
 import io.github.yoonki1207.floflow.api.domain.Upload;
+import io.github.yoonki1207.floflow.api.domain.UploadStatus;
 import io.github.yoonki1207.floflow.api.dto.UploadResponse;
 import io.github.yoonki1207.floflow.api.repository.UploadRepository;
+import io.github.yoonki1207.floflow.common.UploadQueues;
+import io.github.yoonki1207.floflow.common.UploadValidationRequest;
+import io.github.yoonki1207.floflow.common.UploadValidationResult;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.web.server.ResponseStatusException;
@@ -34,11 +41,12 @@ class UploadServiceTests {
     private static final String FLAC_CONTENT = "fLaC____";
     private static final String MP3_CONTENT = "ID3_____________";
 
-    // Stand-ins that record calls instead of talking to real storage or a real database.
+    // Stand-ins that record calls instead of talking to real storage, a database, or a broker.
     private final S3Client s3Client = mock(S3Client.class);
     private final UploadRepository uploadRepository = mock(UploadRepository.class);
+    private final RabbitTemplate rabbitTemplate = mock(RabbitTemplate.class);
     private final UploadService service = new UploadService(
-            s3Client, new S3Properties(null, null, null, null, "test-bucket"), uploadRepository);
+            s3Client, new S3Properties(null, null, null, null, "test-bucket"), uploadRepository, rabbitTemplate);
 
     @BeforeEach
     void saveReturnsWhatItWasGiven() {
@@ -74,7 +82,7 @@ class UploadServiceTests {
     }
 
     @Test
-    void recordsTheUpload() {
+    void recordsTheUploadAsPending() {
         UploadResponse response = service.upload(file("sample.wav", WAV_CONTENT));
 
         ArgumentCaptor<Upload> saved = ArgumentCaptor.forClass(Upload.class);
@@ -84,19 +92,81 @@ class UploadServiceTests {
         assertThat(upload.getOriginalFilename()).isEqualTo("sample.wav");
         assertThat(upload.getFormat()).isEqualTo(AudioFormat.WAV);
         assertThat(upload.getSizeBytes()).isEqualTo(WAV_CONTENT.length());
+        assertThat(upload.getStatus()).isEqualTo(UploadStatus.PENDING);
         assertThat(upload.getCreatedAt()).isEqualTo(response.createdAt()).isNotNull();
+        assertThat(response.status()).isEqualTo(UploadStatus.PENDING);
+    }
+
+    @Test
+    void asksTheWorkerToCheckTheStoredFile() {
+        UploadResponse response = service.upload(file("sample.wav", WAV_CONTENT));
+
+        Object request = new UploadValidationRequest(response.id(), "originals/" + response.id() + ".wav");
+        verify(rabbitTemplate).convertAndSend(UploadQueues.VALIDATION_REQUESTS, request);
     }
 
     @Test
     void listsUploadsInTheOrderTheRepositoryGivesThem() {
-        Upload newer = new Upload(UUID.randomUUID(), "b.flac", AudioFormat.FLAC, 20, Instant.parse("2026-01-02T00:00:00Z"));
-        Upload older = new Upload(UUID.randomUUID(), "a.wav", AudioFormat.WAV, 10, Instant.parse("2026-01-01T00:00:00Z"));
+        Upload newer = upload("b.flac", AudioFormat.FLAC);
+        Upload older = upload("a.wav", AudioFormat.WAV);
         when(uploadRepository.findAllByOrderByCreatedAtDesc()).thenReturn(List.of(newer, older));
 
         List<UploadResponse> uploads = service.list();
 
         assertThat(uploads).extracting(UploadResponse::filename).containsExactly("b.flac", "a.wav");
         assertThat(uploads.get(0).id()).isEqualTo(newer.getId());
+    }
+
+    @Test
+    void getsOneUpload() {
+        Upload upload = upload("a.wav", AudioFormat.WAV);
+        when(uploadRepository.findById(upload.getId())).thenReturn(Optional.of(upload));
+
+        assertThat(service.get(upload.getId()).filename()).isEqualTo("a.wav");
+    }
+
+    @Test
+    void answersNotFoundForAnUnknownId() {
+        UUID unknown = UUID.randomUUID();
+        when(uploadRepository.findById(unknown)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.get(unknown))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));
+    }
+
+    @Test
+    void marksAnUploadReadyWhenTheWorkerAcceptsIt() {
+        Upload upload = upload("a.wav", AudioFormat.WAV);
+        when(uploadRepository.findById(upload.getId())).thenReturn(Optional.of(upload));
+
+        service.applyValidationResult(UploadValidationResult.valid(upload.getId()));
+
+        assertThat(upload.getStatus()).isEqualTo(UploadStatus.READY);
+        assertThat(upload.getFailureReason()).isNull();
+        verify(uploadRepository).save(upload);
+    }
+
+    @Test
+    void rejectsAnUploadWithTheWorkersReason() {
+        Upload upload = upload("a.wav", AudioFormat.WAV);
+        when(uploadRepository.findById(upload.getId())).thenReturn(Optional.of(upload));
+
+        service.applyValidationResult(UploadValidationResult.invalid(upload.getId(), "Not PCM."));
+
+        assertThat(upload.getStatus()).isEqualTo(UploadStatus.REJECTED);
+        assertThat(upload.getFailureReason()).isEqualTo("Not PCM.");
+        verify(uploadRepository).save(upload);
+    }
+
+    @Test
+    void ignoresAVerdictForAnUnknownUpload() {
+        UUID unknown = UUID.randomUUID();
+        when(uploadRepository.findById(unknown)).thenReturn(Optional.empty());
+
+        service.applyValidationResult(UploadValidationResult.valid(unknown));
+
+        verify(uploadRepository, never()).save(any(Upload.class));
     }
 
     @Test
@@ -127,14 +197,18 @@ class UploadServiceTests {
         return request.getValue();
     }
 
-    /** A rejected file must fail with 400 and must reach neither storage nor the database. */
+    /** A rejected file must fail with 400 and must reach no storage, database, or queue. */
     private void assertRejected(MockMultipartFile file, String reason) {
         assertThatThrownBy(() -> service.upload(file))
                 .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
                     assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
                     assertThat(e.getReason()).isEqualTo(reason);
                 });
-        verifyNoInteractions(s3Client, uploadRepository);
+        verifyNoInteractions(s3Client, uploadRepository, rabbitTemplate);
+    }
+
+    private static Upload upload(String filename, AudioFormat format) {
+        return new Upload(UUID.randomUUID(), filename, format, 10, Instant.parse("2026-01-01T00:00:00Z"));
     }
 
     private static MockMultipartFile file(String filename, String content) {
