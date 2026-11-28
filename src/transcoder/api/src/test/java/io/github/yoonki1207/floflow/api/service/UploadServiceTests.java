@@ -170,6 +170,40 @@ class UploadServiceTests {
     }
 
     @Test
+    void marksAPendingUploadFailedWhenTheWorkerGivesUp() {
+        Upload upload = upload("a.wav", AudioFormat.WAV);
+        when(uploadRepository.findById(upload.getId())).thenReturn(Optional.of(upload));
+
+        service.markValidationFailed(upload.getId());
+
+        assertThat(upload.getStatus()).isEqualTo(UploadStatus.FAILED);
+        assertThat(upload.getFailureReason()).isEqualTo(UploadService.VALIDATION_FAILED_REASON);
+        verify(uploadRepository).save(upload);
+    }
+
+    @Test
+    void keepsAVerdictThatAlreadyArrived() {
+        Upload upload = upload("a.wav", AudioFormat.WAV);
+        upload.markReady();
+        when(uploadRepository.findById(upload.getId())).thenReturn(Optional.of(upload));
+
+        service.markValidationFailed(upload.getId());
+
+        assertThat(upload.getStatus()).isEqualTo(UploadStatus.READY);
+        verify(uploadRepository, never()).save(any(Upload.class));
+    }
+
+    @Test
+    void ignoresAFailedCheckForAnUnknownUpload() {
+        UUID unknown = UUID.randomUUID();
+        when(uploadRepository.findById(unknown)).thenReturn(Optional.empty());
+
+        service.markValidationFailed(unknown);
+
+        verify(uploadRepository, never()).save(any(Upload.class));
+    }
+
+    @Test
     void rejectsUnsupportedExtension() {
         assertRejected(file("sample.mp3", MP3_CONTENT), "Only .wav and .flac files are accepted.");
     }

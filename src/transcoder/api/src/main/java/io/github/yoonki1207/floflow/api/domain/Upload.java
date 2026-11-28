@@ -52,9 +52,15 @@ public class Upload {
         this.failureReason = null;
     }
 
-    /** The worker's check failed for the given reason. */
+    /** The worker's check found the file unacceptable, for the given reason. */
     public void reject(String reason) {
         this.status = UploadStatus.REJECTED;
+        this.failureReason = reason;
+    }
+
+    /** The worker gave up before reaching a verdict, for the given reason. */
+    public void fail(String reason) {
+        this.status = UploadStatus.FAILED;
         this.failureReason = reason;
     }
 
