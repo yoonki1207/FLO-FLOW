@@ -2,8 +2,10 @@ package io.github.yoonki1207.floflow.api.controller;
 
 import io.github.yoonki1207.floflow.api.dto.UploadResponse;
 import io.github.yoonki1207.floflow.api.service.UploadService;
+import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -25,6 +27,11 @@ public class UploadController {
     @ResponseStatus(HttpStatus.CREATED)
     public UploadResponse upload(@RequestParam("file") MultipartFile file) {
         return uploadService.upload(file);
+    }
+
+    @GetMapping
+    public List<UploadResponse> list() {
+        return uploadService.list();
     }
 
 }

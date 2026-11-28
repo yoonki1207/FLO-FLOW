@@ -11,6 +11,11 @@ spring:
     hibernate:
       # Flyway owns the schema. Hibernate only checks that entities match it.
       ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          # Store timestamps in UTC, whatever time zone the app runs in.
+          time_zone: UTC
   rabbitmq:
     host: ${RABBITMQ_HOST:localhost}
     port: ${RABBITMQ_PORT:5672}

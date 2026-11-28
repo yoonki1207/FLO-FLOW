@@ -1,10 +1,15 @@
 package io.github.yoonki1207.floflow.api.service;
 
 import io.github.yoonki1207.floflow.api.config.S3Properties;
+import io.github.yoonki1207.floflow.api.domain.AudioFormat;
+import io.github.yoonki1207.floflow.api.domain.Upload;
 import io.github.yoonki1207.floflow.api.dto.UploadResponse;
+import io.github.yoonki1207.floflow.api.repository.UploadRepository;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -19,15 +24,17 @@ public class UploadService {
 
     private final S3Client s3Client;
     private final String bucket;
+    private final UploadRepository uploadRepository;
 
-    public UploadService(S3Client s3Client, S3Properties s3Properties) {
+    public UploadService(S3Client s3Client, S3Properties s3Properties, UploadRepository uploadRepository) {
         this.s3Client = s3Client;
         this.bucket = s3Properties.bucket();
+        this.uploadRepository = uploadRepository;
     }
 
     /**
-     * Accepts a WAV or FLAC file and stores it. The file name must have the right extension, and
-     * the content must start with that format's signature.
+     * Accepts a WAV or FLAC file, stores it, and records it. The file name must have the right
+     * extension, and the content must start with that format's signature.
      */
     public UploadResponse upload(MultipartFile file) {
         AudioFormat format = AudioFormat.fromFilename(file.getOriginalFilename())
@@ -38,9 +45,19 @@ public class UploadService {
         }
 
         UUID id = UUID.randomUUID();
+        // The file goes in first, so a row never points at a file that is not there.
         store(file, originalKey(id, format));
+        Upload upload = uploadRepository.save(
+                new Upload(id, file.getOriginalFilename(), format, file.getSize(), Instant.now()));
 
-        return new UploadResponse(id, file.getOriginalFilename(), file.getSize());
+        return UploadResponse.from(upload);
+    }
+
+    /** All uploads, newest first. */
+    public List<UploadResponse> list() {
+        return uploadRepository.findAllByOrderByCreatedAtDesc().stream()
+                .map(UploadResponse::from)
+                .toList();
     }
 
     /**

@@ -1,4 +1,4 @@
-package io.github.yoonki1207.floflow.api.service;
+package io.github.yoonki1207.floflow.api.domain;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -8,13 +8,13 @@ import java.util.Optional;
 /**
  * Audio formats accepted as upload originals.
  */
-enum AudioFormat {
+public enum AudioFormat {
 
     WAV("wav"),
     FLAC("flac");
 
     /** How many leading bytes {@link #matches} looks at. */
-    static final int HEADER_LENGTH = 12;
+    public static final int HEADER_LENGTH = 12;
 
     private final String extension;
 
@@ -23,12 +23,12 @@ enum AudioFormat {
     }
 
     /** The lower-case file extension, without the dot. */
-    String extension() {
+    public String extension() {
         return extension;
     }
 
     /** Finds the format named by the file extension, ignoring case. */
-    static Optional<AudioFormat> fromFilename(String filename) {
+    public static Optional<AudioFormat> fromFilename(String filename) {
         if (filename == null) {
             return Optional.empty();
         }
@@ -39,7 +39,7 @@ enum AudioFormat {
     }
 
     /** Checks whether the file's leading bytes carry this format's signature. */
-    boolean matches(byte[] header) {
+    public boolean matches(byte[] header) {
         return switch (this) {
             // "RIFF", four bytes of size, then "WAVE".
             case WAV -> hasText(header, 0, "RIFF") && hasText(header, 8, "WAVE");
