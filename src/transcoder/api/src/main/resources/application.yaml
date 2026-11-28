@@ -11,11 +11,21 @@ spring:
     hibernate:
       # Flyway owns the schema. Hibernate only checks that entities match it.
       ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          # Store timestamps in UTC, whatever time zone the app runs in.
+          time_zone: UTC
   rabbitmq:
     host: ${RABBITMQ_HOST:localhost}
     port: ${RABBITMQ_PORT:5672}
     username: ${RABBITMQ_USERNAME:transcoder}
     password: ${RABBITMQ_PASSWORD:transcoder-local}
+    listener:
+      simple:
+        retry:
+          # A message that fails is tried again a few times, then dropped instead of looping forever.
+          enabled: true
   servlet:
     multipart:
       # One audio file per upload, up to 1 GB.

@@ -14,16 +14,16 @@ Stack: Java 21, Spring Boot 4.2, Gradle with the Groovy DSL (use the wrapper; Gr
 
 Modules:
 
-- `common` is a plain Java library shared by both apps. Queue message types go here.
-- `api` is a Spring Boot app on port 8080 for the upload and job status APIs. It owns the database schema through Flyway migrations in `api/src/main/resources/db/migration`.
-- `worker` is a Spring Boot app on port 8081 that will consume jobs and run FFmpeg. It has no database access yet. Whether it writes job status to MySQL or reports back over the queue is still undecided.
+- `common` is a plain Java library shared by both apps. It holds the queue names and the message types sent over them.
+- `api` is a Spring Boot app on port 8080 for the HTTP API. It owns the database: the schema lives in Flyway migrations in `api/src/main/resources/db/migration`, and only `api` reads or writes MySQL.
+- `worker` is a Spring Boot app on port 8081 that takes work off the queue and runs FFmpeg tools on stored files. It has no database access. It reports results back to `api` over the queue, which keeps the app that parses untrusted files away from the database credentials.
 
-Inside each app, packages are split by layer: `controller`, `service`, `repository`, `dto` for request and response types, and `config` for Spring configuration classes. Create a layer's package when its first class arrives, not before. Tests mirror the package of the class they test.
+Inside each app, packages are split by layer: `controller`, `listener` for queue message handlers, `service`, `repository`, `domain` for entities and their value types, `dto` for request and response types, and `config` for Spring configuration classes. Create a layer's package when its first class arrives, not before. Tests mirror the package of the class they test.
 
 Run these from `src/transcoder`:
 
 - `docker compose up -d --wait` starts RabbitMQ, MySQL, and MinIO. `docker compose down` stops them and keeps the data; add `-v` to delete the data too.
-- `./gradlew build` compiles everything and runs all tests. The tests use Testcontainers, so Docker must be running.
+- `./gradlew build` compiles everything and runs all tests. The tests use Testcontainers, so Docker must be running. The worker and its tests run `ffmpeg` and `ffprobe`, so FFmpeg must be installed and on the PATH.
 - `./gradlew :api:test --tests 'io.github.yoonki1207.floflow.api.ApiApplicationTests'` runs one test class. Append `.methodName` to run one test.
 - `./gradlew :api:bootRun` and `./gradlew :worker:bootRun` run an app against the Compose infrastructure.
 - `curl localhost:8080/actuator/health` (api) and `curl localhost:8081/actuator/health` (worker) show whether each app reaches its infrastructure.

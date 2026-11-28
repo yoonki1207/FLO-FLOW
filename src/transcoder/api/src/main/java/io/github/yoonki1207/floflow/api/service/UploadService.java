@@ -1,20 +1,53 @@
 package io.github.yoonki1207.floflow.api.service;
 
+import io.github.yoonki1207.floflow.api.config.S3Properties;
+import io.github.yoonki1207.floflow.api.domain.AudioFormat;
+import io.github.yoonki1207.floflow.api.domain.Upload;
 import io.github.yoonki1207.floflow.api.dto.UploadResponse;
+import io.github.yoonki1207.floflow.api.repository.UploadRepository;
+import io.github.yoonki1207.floflow.common.UploadQueues;
+import io.github.yoonki1207.floflow.common.UploadValidationRequest;
+import io.github.yoonki1207.floflow.common.UploadValidationResult;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
+import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 
 @Service
 public class UploadService {
 
+    private static final Logger log = LoggerFactory.getLogger(UploadService.class);
+
+    private final S3Client s3Client;
+    private final String bucket;
+    private final UploadRepository uploadRepository;
+    private final RabbitTemplate rabbitTemplate;
+
+    public UploadService(S3Client s3Client, S3Properties s3Properties,
+            UploadRepository uploadRepository, RabbitTemplate rabbitTemplate) {
+        this.s3Client = s3Client;
+        this.bucket = s3Properties.bucket();
+        this.uploadRepository = uploadRepository;
+        this.rabbitTemplate = rabbitTemplate;
+    }
+
     /**
-     * Accepts a WAV or FLAC file. The file name must have the right extension, and the content
-     * must start with that format's signature.
+     * Accepts a WAV or FLAC file, stores it, records it, and asks the worker to check it. The
+     * file name must have the right extension, and the content must start with that format's
+     * signature. The deeper check happens later in the worker, so the upload starts as PENDING.
      */
     public UploadResponse upload(MultipartFile file) {
         AudioFormat format = AudioFormat.fromFilename(file.getOriginalFilename())
@@ -24,7 +57,69 @@ public class UploadService {
             throw badRequest("The file content is not a valid " + format + " file.");
         }
 
-        return new UploadResponse(file.getOriginalFilename(), file.getSize());
+        UUID id = UUID.randomUUID();
+        String key = originalKey(id, format);
+        // The file goes in first, so a row never points at a file that is not there.
+        store(file, key);
+        Upload upload = uploadRepository.save(
+                new Upload(id, file.getOriginalFilename(), format, file.getSize(), Instant.now()));
+        // The row is saved before the message is sent, so the verdict always finds its row.
+        rabbitTemplate.convertAndSend(UploadQueues.VALIDATION_REQUESTS, new UploadValidationRequest(id, key));
+
+        return UploadResponse.from(upload);
+    }
+
+    /** All uploads, newest first. */
+    public List<UploadResponse> list() {
+        return uploadRepository.findAllByOrderByCreatedAtDesc().stream()
+                .map(UploadResponse::from)
+                .toList();
+    }
+
+    /** One upload, with its current status. */
+    public UploadResponse get(UUID id) {
+        return uploadRepository.findById(id)
+                .map(UploadResponse::from)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "No upload has the id " + id + "."));
+    }
+
+    /** Records the worker's verdict. Applying the same verdict twice leaves the same result. */
+    public void applyValidationResult(UploadValidationResult result) {
+        Optional<Upload> found = uploadRepository.findById(result.uploadId());
+        if (found.isEmpty()) {
+            log.warn("Ignoring a verdict for unknown upload {}", result.uploadId());
+            return;
+        }
+
+        Upload upload = found.get();
+        if (result.valid()) {
+            upload.markReady();
+        } else {
+            upload.reject(result.reason());
+        }
+        uploadRepository.save(upload);
+    }
+
+    /**
+     * Where an original is stored: {@code originals/{id}.{extension}}. The key never contains
+     * the client's file name, which could collide or carry unsafe characters.
+     */
+    static String originalKey(UUID id, AudioFormat format) {
+        return "originals/" + id + "." + format.extension();
+    }
+
+    private void store(MultipartFile file, String key) {
+        PutObjectRequest request = PutObjectRequest.builder()
+                .bucket(bucket)
+                .key(key)
+                .build();
+
+        try (InputStream in = file.getInputStream()) {
+            // Streams the file, so even a 1 GB upload is never held in memory.
+            s3Client.putObject(request, RequestBody.fromInputStream(in, file.getSize()));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     private static byte[] readHeader(MultipartFile file) {
