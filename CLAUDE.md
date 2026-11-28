@@ -18,7 +18,7 @@ Modules:
 - `api` is a Spring Boot app on port 8080 for the upload and job status APIs. It owns the database schema through Flyway migrations in `api/src/main/resources/db/migration`.
 - `worker` is a Spring Boot app on port 8081 that will consume jobs and run FFmpeg. It has no database access yet. Whether it writes job status to MySQL or reports back over the queue is still undecided.
 
-Inside each app, packages are split by layer: `controller`, `service`, `repository`, and `dto` for request and response types. Create a layer's package when its first class arrives, not before. Tests mirror the package of the class they test.
+Inside each app, packages are split by layer: `controller`, `service`, `repository`, `dto` for request and response types, and `config` for Spring configuration classes. Create a layer's package when its first class arrives, not before. Tests mirror the package of the class they test.
 
 Run these from `src/transcoder`:
 
