@@ -22,6 +22,10 @@ spring:
       max-file-size: 1GB
       # The request also carries multipart boundaries and headers, so it gets a little more room.
       max-request-size: 1025MB
+  mvc:
+    problemdetails:
+      # Error responses use the RFC 9457 format and say why the request was rejected.
+      enabled: true
 
 server:
   port: 8080

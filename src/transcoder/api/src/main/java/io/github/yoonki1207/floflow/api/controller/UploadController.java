@@ -1,6 +1,7 @@
 package io.github.yoonki1207.floflow.api.controller;
 
 import io.github.yoonki1207.floflow.api.dto.UploadResponse;
+import io.github.yoonki1207.floflow.api.service.UploadService;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -12,9 +13,15 @@ import org.springframework.web.multipart.MultipartFile;
 @RequestMapping("/api/v1/uploads")
 public class UploadController {
 
+    private final UploadService uploadService;
+
+    public UploadController(UploadService uploadService) {
+        this.uploadService = uploadService;
+    }
+
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public UploadResponse upload(@RequestParam("file") MultipartFile file) {
-        return new UploadResponse(file.getOriginalFilename(), file.getSize());
+        return uploadService.upload(file);
     }
 
 }
