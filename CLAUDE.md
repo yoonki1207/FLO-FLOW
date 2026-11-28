@@ -8,7 +8,7 @@ The repo root covers the whole FLO-FLOW effort. Each project gets its own folder
 
 ### `src/transcoder/`: transcoding mini project
 
-The goal is a small pipeline: upload an audio file, pass a job through a queue, transcode it with FFmpeg into several AAC bitrates and HLS segments, store the results in S3, and report job status. It is at an early stage. Both Spring Boot apps connect to local infrastructure, and the only feature is `POST /api/v1/uploads` in `api`, which returns the uploaded file's name and size without storing it.
+The goal is a small pipeline: upload an audio file, pass a job through a queue, transcode it with FFmpeg into several AAC bitrates and HLS segments, store the results in S3, and report job status.
 
 Stack: Java 21, Spring Boot 4.2, Gradle with the Groovy DSL (use the wrapper; Gradle is not installed globally), RabbitMQ 4, MySQL 8.4, MinIO for the S3 API, Testcontainers.
 
