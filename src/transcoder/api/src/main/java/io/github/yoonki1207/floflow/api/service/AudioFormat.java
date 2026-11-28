@@ -22,6 +22,11 @@ enum AudioFormat {
         this.extension = extension;
     }
 
+    /** The lower-case file extension, without the dot. */
+    String extension() {
+        return extension;
+    }
+
     /** Finds the format named by the file extension, ignoring case. */
     static Optional<AudioFormat> fromFilename(String filename) {
         if (filename == null) {
