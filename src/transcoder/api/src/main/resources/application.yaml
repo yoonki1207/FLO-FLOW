@@ -16,6 +16,12 @@ spring:
     port: ${RABBITMQ_PORT:5672}
     username: ${RABBITMQ_USERNAME:transcoder}
     password: ${RABBITMQ_PASSWORD:transcoder-local}
+  servlet:
+    multipart:
+      # One audio file per upload, up to 1 GB.
+      max-file-size: 1GB
+      # The request also carries multipart boundaries and headers, so it gets a little more room.
+      max-request-size: 1025MB
 
 server:
   port: 8080
