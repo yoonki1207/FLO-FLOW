@@ -27,6 +27,15 @@ spring:
       # Error responses use the RFC 9457 format and say why the request was rejected.
       enabled: true
 
+# S3-compatible storage. Locally this is the MinIO container from compose.yaml.
+storage:
+  s3:
+    endpoint: ${S3_ENDPOINT:http://localhost:9000}
+    region: ${S3_REGION:us-east-1}
+    access-key: ${S3_ACCESS_KEY:transcoder}
+    secret-key: ${S3_SECRET_KEY:transcoder-local}
+    bucket: ${S3_BUCKET:transcoder}
+
 server:
   port: 8080
 
