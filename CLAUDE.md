@@ -28,6 +28,8 @@ Run these from `src/transcoder`:
 - `./gradlew :api:bootRun` and `./gradlew :worker:bootRun` run an app against the Compose infrastructure.
 - `curl localhost:8080/actuator/health` (api) and `curl localhost:8081/actuator/health` (worker) show whether each app reaches its infrastructure.
 
+RabbitMQ cannot change the settings of a queue that already exists. After a change to a queue declaration, an app fails to start with `PRECONDITION_FAILED - inequivalent arg`. Delete that queue in the management UI (check it is empty first), then start the apps again; they recreate it. The api and worker declare the same queues and must declare them identically. The management UI's message counts lag by a few seconds, so use "Get messages" on a queue to see what is really there.
+
 There is no lint step yet.
 
 Local ports:

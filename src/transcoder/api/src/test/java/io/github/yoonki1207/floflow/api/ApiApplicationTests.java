@@ -18,6 +18,9 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.springframework.amqp.core.Message;
+import org.springframework.amqp.core.MessageBuilder;
+import org.springframework.amqp.core.MessageProperties;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -116,6 +119,34 @@ class ApiApplicationTests {
                     .andExpect(jsonPath("$.status").value("REJECTED"))
                     .andExpect(jsonPath("$.failureReason").value("Not PCM."));
         });
+    }
+
+    @Test
+    void marksAnUploadFailedWhenItsRequestIsDeadLettered() throws Exception {
+        String id = upload("sample.wav");
+
+        // Plays RabbitMQ moving a request the worker gave up on into the dead-letter queue.
+        rabbitTemplate.convertAndSend(UploadQueues.VALIDATION_REQUESTS_DLQ,
+                new UploadValidationRequest(UUID.fromString(id), "originals/" + id + ".wav"));
+
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                mockMvc.perform(get("/api/v1/uploads/" + id))
+                        .andExpect(jsonPath("$.status").value("FAILED"))
+                        .andExpect(jsonPath("$.failureReason").value("The server could not finish checking the file.")));
+    }
+
+    @Test
+    void keepsAVerdictItCannotReadInTheDeadLetterQueue() {
+        Message unreadable = MessageBuilder.withBody("this is not JSON".getBytes(StandardCharsets.UTF_8))
+                .setContentType(MessageProperties.CONTENT_TYPE_JSON)
+                .build();
+
+        rabbitTemplate.send(UploadQueues.VALIDATION_RESULTS, unreadable);
+
+        // The api retries, gives up, and rejects it; RabbitMQ then moves it to the dead-letter queue.
+        Message deadLettered = rabbitTemplate.receive(UploadQueues.VALIDATION_RESULTS_DLQ, 20_000);
+        assertThat(deadLettered).isNotNull();
+        assertThat(new String(deadLettered.getBody(), StandardCharsets.UTF_8)).isEqualTo("this is not JSON");
     }
 
     /** Uploads a file through the API and returns the id it was given. */

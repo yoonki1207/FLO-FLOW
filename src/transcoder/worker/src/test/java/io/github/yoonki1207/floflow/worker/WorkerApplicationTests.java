@@ -74,6 +74,20 @@ class WorkerApplicationTests {
                 "Expected PCM audio in a WAV file, but found adpcm_ms audio in a wav file."));
     }
 
+    @Test
+    void movesARequestItCannotFinishToTheDeadLetterQueue() {
+        UUID id = UUID.randomUUID();
+        // No file was stored under this key, so every attempt to download it fails.
+        UploadValidationRequest request = new UploadValidationRequest(id, "originals/" + id + ".wav");
+
+        rabbitTemplate.convertAndSend(UploadQueues.VALIDATION_REQUESTS, request);
+
+        // The worker retries, gives up, and rejects it; RabbitMQ then moves it to the dead-letter queue.
+        UploadValidationRequest deadLettered = rabbitTemplate.receiveAndConvert(
+                UploadQueues.VALIDATION_REQUESTS_DLQ, 20_000, new ParameterizedTypeReference<>() {});
+        assertThat(deadLettered).isEqualTo(request);
+    }
+
     private String store(UUID id, Path file, String extension) {
         String key = "originals/" + id + "." + extension;
         s3Client.putObject(request -> request.bucket(s3Properties.bucket()).key(key), file);

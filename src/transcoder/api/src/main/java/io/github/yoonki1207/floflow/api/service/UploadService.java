@@ -3,6 +3,7 @@ package io.github.yoonki1207.floflow.api.service;
 import io.github.yoonki1207.floflow.api.config.S3Properties;
 import io.github.yoonki1207.floflow.api.domain.AudioFormat;
 import io.github.yoonki1207.floflow.api.domain.Upload;
+import io.github.yoonki1207.floflow.api.domain.UploadStatus;
 import io.github.yoonki1207.floflow.api.dto.UploadResponse;
 import io.github.yoonki1207.floflow.api.repository.UploadRepository;
 import io.github.yoonki1207.floflow.common.UploadQueues;
@@ -30,6 +31,9 @@ import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 public class UploadService {
 
     private static final Logger log = LoggerFactory.getLogger(UploadService.class);
+
+    /** Shown to the client. The real cause is in the worker's log, not here. */
+    static final String VALIDATION_FAILED_REASON = "The server could not finish checking the file.";
 
     private final S3Client s3Client;
     private final String bucket;
@@ -98,6 +102,29 @@ public class UploadService {
             upload.reject(result.reason());
         }
         uploadRepository.save(upload);
+    }
+
+    /**
+     * Records that the worker gave up on an upload's check. Only a PENDING upload changes: if a
+     * verdict already arrived, for example from an earlier delivery of the same request, it is
+     * kept.
+     */
+    public void markValidationFailed(UUID uploadId) {
+        Optional<Upload> found = uploadRepository.findById(uploadId);
+        if (found.isEmpty()) {
+            log.warn("Ignoring a failed check for unknown upload {}", uploadId);
+            return;
+        }
+
+        Upload upload = found.get();
+        if (upload.getStatus() != UploadStatus.PENDING) {
+            log.info("Upload {} already has status {}, so the failed check is ignored", uploadId, upload.getStatus());
+            return;
+        }
+
+        upload.fail(VALIDATION_FAILED_REASON);
+        uploadRepository.save(upload);
+        log.warn("Upload {} is FAILED: the worker gave up checking it after its retries", uploadId);
     }
 
     /**
