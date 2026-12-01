@@ -18,6 +18,8 @@ Modules:
 - `api` is a Spring Boot app on port 8080 for the HTTP API. It owns the database: the schema lives in Flyway migrations in `api/src/main/resources/db/migration`, and only `api` reads or writes MySQL.
 - `worker` is a Spring Boot app on port 8081 that takes work off the queue and runs FFmpeg tools on stored files. It has no database access. It reports results back to `api` over the queue, which keeps the app that parses untrusted files away from the database credentials.
 
+`api` never publishes to RabbitMQ directly when it also writes to MySQL. It records the message with `OutboxService.enqueue` in the same transaction as its database changes, and `OutboxRelay` publishes it, marking it sent only after the broker confirms it. Consumers must therefore tolerate the same message arriving twice.
+
 Inside each app, packages are split by layer: `controller`, `listener` for queue message handlers, `service`, `repository`, `domain` for entities and their value types, `dto` for request and response types, and `config` for Spring configuration classes. Create a layer's package when its first class arrives, not before. Tests mirror the package of the class they test.
 
 Run these from `src/transcoder`:
