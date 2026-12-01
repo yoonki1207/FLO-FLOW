@@ -21,6 +21,12 @@ spring:
     port: ${RABBITMQ_PORT:5672}
     username: ${RABBITMQ_USERNAME:transcoder}
     password: ${RABBITMQ_PASSWORD:transcoder-local}
+    # The outbox relay waits for the broker to confirm each message (correlated confirms), and a
+    # message no queue accepts comes back (returns + mandatory) instead of vanishing.
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
     listener:
       simple:
         retry:
@@ -36,6 +42,11 @@ spring:
     problemdetails:
       # Error responses use the RFC 9457 format and say why the request was rejected.
       enabled: true
+
+outbox:
+  relay:
+    # How long the relay waits after one run before it looks for unsent messages again.
+    fixed-delay-ms: 1000
 
 # S3-compatible storage. Locally this is the MinIO container from compose.yaml.
 storage:

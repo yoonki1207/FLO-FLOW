@@ -2,6 +2,7 @@ package io.github.yoonki1207.floflow.api;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
 import static org.awaitility.Awaitility.await;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -11,11 +12,16 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.jayway.jsonpath.JsonPath;
 import io.github.yoonki1207.floflow.api.config.S3Properties;
+import io.github.yoonki1207.floflow.api.domain.OutboxMessage;
+import io.github.yoonki1207.floflow.api.repository.OutboxMessageRepository;
+import io.github.yoonki1207.floflow.api.service.OutboxRelay;
+import io.github.yoonki1207.floflow.api.service.OutboxService;
 import io.github.yoonki1207.floflow.common.UploadQueues;
 import io.github.yoonki1207.floflow.common.UploadValidationRequest;
 import io.github.yoonki1207.floflow.common.UploadValidationResult;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.amqp.core.Message;
@@ -29,6 +35,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.IllegalTransactionStateException;
 import software.amazon.awssdk.services.s3.S3Client;
 
 /**
@@ -53,6 +60,15 @@ class ApiApplicationTests {
 
     @Autowired
     RabbitTemplate rabbitTemplate;
+
+    @Autowired
+    OutboxMessageRepository outboxMessageRepository;
+
+    @Autowired
+    OutboxRelay outboxRelay;
+
+    @Autowired
+    OutboxService outboxService;
 
     @Test
     void contextLoads() {
@@ -147,6 +163,43 @@ class ApiApplicationTests {
         Message deadLettered = rabbitTemplate.receive(UploadQueues.VALIDATION_RESULTS_DLQ, 20_000);
         assertThat(deadLettered).isNotNull();
         assertThat(new String(deadLettered.getBody(), StandardCharsets.UTF_8)).isEqualTo("this is not JSON");
+    }
+
+    @Test
+    void marksTheOutboxMessagePublishedOnceTheBrokerConfirms() throws Exception {
+        String id = upload("sample.wav");
+
+        // The relay runs on its own timer, so keep checking until it has sent this upload's message.
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThat(outboxMessageFor(id).getPublishedAt()).isNotNull());
+    }
+
+    @Test
+    void keepsAnOutboxMessageNoQueueAccepts() {
+        OutboxMessage stray = outboxMessageRepository.save(new OutboxMessage(
+                "no.such.queue", UploadValidationRequest.class.getName(), "{}", Instant.now()));
+        try {
+            outboxRelay.relayPending();
+
+            assertThat(outboxMessageRepository.findById(stray.getId()).orElseThrow().getPublishedAt()).isNull();
+        } finally {
+            // Otherwise the relay keeps retrying it for the rest of the test run.
+            outboxMessageRepository.delete(stray);
+        }
+    }
+
+    @Test
+    void refusesToWriteToTheOutboxOutsideATransaction() {
+        assertThatThrownBy(() -> outboxService.enqueue(UploadQueues.VALIDATION_REQUESTS,
+                new UploadValidationRequest(UUID.randomUUID(), "originals/x.wav")))
+                .isInstanceOf(IllegalTransactionStateException.class);
+    }
+
+    private OutboxMessage outboxMessageFor(String uploadId) {
+        return outboxMessageRepository.findAll().stream()
+                .filter(message -> message.getPayload().contains(uploadId))
+                .findFirst()
+                .orElseThrow();
     }
 
     /** Uploads a file through the API and returns the id it was given. */

@@ -3,6 +3,7 @@ package io.github.yoonki1207.floflow.api.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -26,9 +27,11 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.mockito.InOrder;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -41,12 +44,15 @@ class UploadServiceTests {
     private static final String FLAC_CONTENT = "fLaC____";
     private static final String MP3_CONTENT = "ID3_____________";
 
-    // Stand-ins that record calls instead of talking to real storage, a database, or a broker.
+    // Stand-ins that record calls instead of talking to real storage or a database. The
+    // transaction manager stand-in lets the test see where a transaction begins and commits.
     private final S3Client s3Client = mock(S3Client.class);
     private final UploadRepository uploadRepository = mock(UploadRepository.class);
-    private final RabbitTemplate rabbitTemplate = mock(RabbitTemplate.class);
+    private final OutboxService outbox = mock(OutboxService.class);
+    private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
     private final UploadService service = new UploadService(
-            s3Client, new S3Properties(null, null, null, null, "test-bucket"), uploadRepository, rabbitTemplate);
+            s3Client, new S3Properties(null, null, null, null, "test-bucket"), uploadRepository,
+            outbox, new TransactionTemplate(transactionManager));
 
     @BeforeEach
     void saveReturnsWhatItWasGiven() {
@@ -98,11 +104,24 @@ class UploadServiceTests {
     }
 
     @Test
-    void asksTheWorkerToCheckTheStoredFile() {
+    void queuesARequestToCheckTheStoredFile() {
         UploadResponse response = service.upload(file("sample.wav", WAV_CONTENT));
 
         Object request = new UploadValidationRequest(response.id(), "originals/" + response.id() + ".wav");
-        verify(rabbitTemplate).convertAndSend(UploadQueues.VALIDATION_REQUESTS, request);
+        verify(outbox).enqueue(UploadQueues.VALIDATION_REQUESTS, request);
+    }
+
+    @Test
+    void savesTheRowAndTheRequestInOneTransactionAfterStoringTheFile() {
+        service.upload(file("sample.wav", WAV_CONTENT));
+
+        // The file first, outside the transaction; then the row and the request inside one.
+        InOrder order = inOrder(s3Client, transactionManager, uploadRepository, outbox);
+        order.verify(s3Client).putObject(any(PutObjectRequest.class), any(RequestBody.class));
+        order.verify(transactionManager).getTransaction(any());
+        order.verify(uploadRepository).save(any(Upload.class));
+        order.verify(outbox).enqueue(any(), any());
+        order.verify(transactionManager).commit(any());
     }
 
     @Test
@@ -238,7 +257,7 @@ class UploadServiceTests {
                     assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
                     assertThat(e.getReason()).isEqualTo(reason);
                 });
-        verifyNoInteractions(s3Client, uploadRepository, rabbitTemplate);
+        verifyNoInteractions(s3Client, uploadRepository, outbox, transactionManager);
     }
 
     private static Upload upload(String filename, AudioFormat format) {

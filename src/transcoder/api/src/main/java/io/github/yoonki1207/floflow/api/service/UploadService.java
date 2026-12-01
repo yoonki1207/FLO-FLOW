@@ -18,9 +18,9 @@ import java.util.Optional;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 import software.amazon.awssdk.core.sync.RequestBody;
@@ -38,14 +38,16 @@ public class UploadService {
     private final S3Client s3Client;
     private final String bucket;
     private final UploadRepository uploadRepository;
-    private final RabbitTemplate rabbitTemplate;
+    private final OutboxService outbox;
+    private final TransactionTemplate transaction;
 
-    public UploadService(S3Client s3Client, S3Properties s3Properties,
-            UploadRepository uploadRepository, RabbitTemplate rabbitTemplate) {
+    public UploadService(S3Client s3Client, S3Properties s3Properties, UploadRepository uploadRepository,
+            OutboxService outbox, TransactionTemplate transaction) {
         this.s3Client = s3Client;
         this.bucket = s3Properties.bucket();
         this.uploadRepository = uploadRepository;
-        this.rabbitTemplate = rabbitTemplate;
+        this.outbox = outbox;
+        this.transaction = transaction;
     }
 
     /**
@@ -63,12 +65,17 @@ public class UploadService {
 
         UUID id = UUID.randomUUID();
         String key = originalKey(id, format);
-        // The file goes in first, so a row never points at a file that is not there.
+        // The file goes in first, so a row never points at a file that is not there. It stays
+        // outside the transaction, so a slow 1 GB upload does not hold a database connection.
         store(file, key);
-        Upload upload = uploadRepository.save(
-                new Upload(id, file.getOriginalFilename(), format, file.getSize(), Instant.now()));
-        // The row is saved before the message is sent, so the verdict always finds its row.
-        rabbitTemplate.convertAndSend(UploadQueues.VALIDATION_REQUESTS, new UploadValidationRequest(id, key));
+        // The row and the request to check it are saved together or not at all. RabbitMQ is not
+        // touched here; the outbox relay sends the request, so an outage only delays it.
+        Upload upload = transaction.execute(status -> {
+            Upload saved = uploadRepository.save(
+                    new Upload(id, file.getOriginalFilename(), format, file.getSize(), Instant.now()));
+            outbox.enqueue(UploadQueues.VALIDATION_REQUESTS, new UploadValidationRequest(id, key));
+            return saved;
+        });
 
         return UploadResponse.from(upload);
     }
