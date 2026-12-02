@@ -1,6 +1,7 @@
 package io.github.yoonki1207.floflow.api.repository;
 
 import io.github.yoonki1207.floflow.api.domain.Upload;
+import io.github.yoonki1207.floflow.api.domain.UploadStatus;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -31,5 +32,21 @@ public interface UploadRepository extends JpaRepository<Upload, UUID> {
               and u.createdAt < :cutoff
             """)
     int failPendingCreatedBefore(Instant cutoff, String reason);
+
+    /**
+     * Up to 100 uploads with the given status, created before the cutoff, whose original is still
+     * stored. Oldest first. Spring Data writes the query from the method name.
+     */
+    List<Upload> findTop100ByStatusAndCreatedAtBeforeAndOriginalDeletedAtIsNullOrderByCreatedAtAsc(
+            UploadStatus status, Instant cutoff);
+
+    /**
+     * Records that an upload's original was deleted. Only that column changes, so a status
+     * recorded in the meantime is not overwritten with an older one.
+     */
+    @Transactional
+    @Modifying
+    @Query("update Upload u set u.originalDeletedAt = :deletedAt where u.id = :id")
+    int markOriginalDeleted(UUID id, Instant deletedAt);
 
 }

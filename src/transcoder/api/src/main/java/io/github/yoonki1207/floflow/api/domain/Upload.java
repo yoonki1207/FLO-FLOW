@@ -32,6 +32,9 @@ public class Upload {
 
     private Instant createdAt;
 
+    /** When the original file was deleted from storage, or null while it is still stored. */
+    private Instant originalDeletedAt;
+
     /** JPA needs a no-argument constructor to build objects from rows. */
     protected Upload() {
     }
@@ -90,6 +93,10 @@ public class Upload {
 
     public Instant getCreatedAt() {
         return createdAt;
+    }
+
+    public Instant getOriginalDeletedAt() {
+        return originalDeletedAt;
     }
 
 }
