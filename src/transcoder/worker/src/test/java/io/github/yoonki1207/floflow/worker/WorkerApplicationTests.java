@@ -75,6 +75,20 @@ class WorkerApplicationTests {
     }
 
     @Test
+    void keepsTryingThroughAShortStorageOutage() throws InterruptedException {
+        UUID id = UUID.randomUUID();
+        String key = "originals/" + id + ".wav";
+        Path file = TestAudio.tone(directory, "tone.wav");
+
+        rabbitTemplate.convertAndSend(UploadQueues.VALIDATION_REQUESTS, new UploadValidationRequest(id, key));
+        // Until the file is stored, every download fails, as it would while storage is down.
+        Thread.sleep(5_000);
+        store(id, file, "wav");
+
+        assertThat(awaitResultFor(id)).isEqualTo(UploadValidationResult.valid(id));
+    }
+
+    @Test
     void movesARequestItCannotFinishToTheDeadLetterQueue() {
         UUID id = UUID.randomUUID();
         // No file was stored under this key, so every attempt to download it fails.
@@ -82,9 +96,10 @@ class WorkerApplicationTests {
 
         rabbitTemplate.convertAndSend(UploadQueues.VALIDATION_REQUESTS, request);
 
-        // The worker retries, gives up, and rejects it; RabbitMQ then moves it to the dead-letter queue.
+        // The worker retries for about 31 seconds, gives up, and rejects it; RabbitMQ then moves it
+        // to the dead-letter queue.
         UploadValidationRequest deadLettered = rabbitTemplate.receiveAndConvert(
-                UploadQueues.VALIDATION_REQUESTS_DLQ, 20_000, new ParameterizedTypeReference<>() {});
+                UploadQueues.VALIDATION_REQUESTS_DLQ, 60_000, new ParameterizedTypeReference<>() {});
         assertThat(deadLettered).isEqualTo(request);
     }
 
