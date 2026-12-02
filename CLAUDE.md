@@ -46,6 +46,23 @@ Local ports:
 
 Local accounts and passwords are throwaway defaults written in `compose.yaml` and each `application.yaml`, and listed in `env.example`. Docker Compose also reads an env file next to `compose.yaml` if the user creates one; the Secrets rules below still apply to it.
 
+## Judging what can go wrong
+
+This applies when writing code, when fixing it, and when reviewing a PR.
+
+Before treating something as a problem, whether by adding a check, changing code, or asking for a fix, show two things:
+
+1. How it happens: a path from a real input of the system, such as an HTTP request, an uploaded file, a queue message, a scheduled run, or an operator action. Find the code that produces that input. Showing that a function behaves oddly for some value is not enough; something must actually give it that value.
+2. What it breaks: the wrong state, lost data, or error that a user or operator would end up with.
+
+If either is missing, do not add code for it. Mention it to the user in a sentence if it seems worth knowing, and move on. A guard against a case the project's own code never produces only adds branches, comments, and tests that every reader has to understand.
+
+Trust the project's own contracts. Data that only this project's code writes, in a format that code controls, can be assumed to have that format. Input from outside, such as request fields and the contents of uploaded files, must be checked.
+
+Failures of the environment are real cases even when no code is wrong: a service that is down, a process that stops between two steps, a message delivered twice, a wrong setting, or a database that was emptied. Weigh these before cases that need the code to break its own rules.
+
+In a PR review, block a merge only for a finding that shows both a path from a real input and its harm. Report the rest as notes and merge. "Nothing to fix" is a valid result. When code and its comment disagree but the code's behavior is harmless, correct the comment or leave it; do not add code to match it.
+
 ## Folder layout
 
 - `src/` holds one folder per project. See Projects above.
