@@ -18,6 +18,7 @@ import io.github.yoonki1207.floflow.api.domain.Upload;
 import io.github.yoonki1207.floflow.api.domain.UploadStatus;
 import io.github.yoonki1207.floflow.api.repository.OutboxMessageRepository;
 import io.github.yoonki1207.floflow.api.repository.UploadRepository;
+import io.github.yoonki1207.floflow.api.service.OutboxCleanup;
 import io.github.yoonki1207.floflow.api.service.OutboxRelay;
 import io.github.yoonki1207.floflow.api.service.OutboxService;
 import io.github.yoonki1207.floflow.api.service.PendingUploadTimeout;
@@ -87,6 +88,9 @@ class ApiApplicationTests {
 
     @Autowired
     RejectedOriginalCleanup rejectedOriginalCleanup;
+
+    @Autowired
+    OutboxCleanup outboxCleanup;
 
     @Test
     void contextLoads() {
@@ -248,6 +252,33 @@ class ApiApplicationTests {
         assertThat(originalExists(recent)).isTrue();
         assertThat(originalExists(ready)).isTrue();
         assertThat(uploadRepository.findById(ready.getId()).orElseThrow().getOriginalDeletedAt()).isNull();
+    }
+
+    @Test
+    void deletesOnlyOutboxMessagesPublishedLongAgo() {
+        OutboxMessage old = outboxMessageRepository.save(outboxMessagePublished(Duration.ofDays(8)));
+        OutboxMessage recent = outboxMessageRepository.save(outboxMessagePublished(Duration.ofDays(6)));
+        // A month old but never sent. Its queue does not exist, so the relay cannot send it during the test.
+        OutboxMessage unsent = outboxMessageRepository.save(new OutboxMessage(
+                "no.such.queue", UploadValidationRequest.class.getName(), "{}", Instant.now().minus(Duration.ofDays(30))));
+        try {
+            outboxCleanup.deleteOldPublishedMessages();
+
+            assertThat(outboxMessageRepository.existsById(old.getId())).isFalse();
+            assertThat(outboxMessageRepository.existsById(recent.getId())).isTrue();
+            assertThat(outboxMessageRepository.existsById(unsent.getId())).isTrue();
+        } finally {
+            // Otherwise the relay keeps retrying it for the rest of the test run.
+            outboxMessageRepository.delete(unsent);
+        }
+    }
+
+    private static OutboxMessage outboxMessagePublished(Duration ago) {
+        Instant publishedAt = Instant.now().minus(ago);
+        OutboxMessage message = new OutboxMessage(
+                UploadQueues.VALIDATION_REQUESTS, UploadValidationRequest.class.getName(), "{}", publishedAt);
+        message.markPublished(publishedAt);
+        return message;
     }
 
     /** Stores an original and saves its row straight to the database, with the given age and status. */

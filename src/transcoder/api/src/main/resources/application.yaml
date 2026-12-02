@@ -47,6 +47,11 @@ outbox:
   relay:
     # How long the relay waits after one run before it looks for unsent messages again.
     fixed-delay-ms: 1000
+  cleanup:
+    # How long a message's row is kept after RabbitMQ confirmed it. Unsent rows are never deleted.
+    retention: 7d
+    # How long the cleanup waits after one run before it deletes old rows again.
+    delay-ms: 3600000
 
 upload:
   pending:
