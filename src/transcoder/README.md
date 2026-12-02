@@ -1,0 +1,66 @@
+# transcoder
+
+오디오 파일을 받아 큐를 거쳐 FFmpeg로 변환하고 S3에 저장하는 파이프라인. 지금은 업로드와 검증까지 구현했다.
+
+Java 21, Spring Boot 4.2, RabbitMQ 4, MySQL 8.4, MinIO(S3), FFmpeg
+
+## 구조
+
+```
+client → api → S3        원본 저장
+             → MySQL     업로드 행, outbox
+             → RabbitMQ  검증 요청 → worker (S3에서 읽어 ffprobe로 검사)
+api ← RabbitMQ ← worker  검증 결과
+```
+
+- `api` (8080): HTTP API. MySQL은 api만 읽고 쓴다.
+- `worker` (8081): 큐에서 받은 파일을 FFmpeg 도구로 처리한다. DB에 접근하지 않는다.
+- `common`: 큐 이름과 메시지 타입.
+
+## 구현 상태
+
+- [x] 업로드 (WAV, FLAC, 1GB 이하)
+- [x] worker 검증 (ffprobe)
+- [x] 장애 대응 (outbox, DLQ, PENDING 마감 시간)
+- [x] 정리 작업 (거부된 원본, 주인 없는 원본, 보낸 outbox 행)
+- [ ] AAC 변환 (여러 비트레이트)
+- [ ] HLS 세그먼트
+
+## 실행
+
+필요: Java 21, Docker, FFmpeg(`ffmpeg`, `ffprobe`가 PATH에 있어야 한다)
+
+이 폴더에서 실행한다.
+
+```sh
+docker compose up -d --wait
+./gradlew :api:bootRun      # 터미널 1
+./gradlew :worker:bootRun   # 터미널 2
+```
+
+업로드와 조회:
+
+```sh
+ffmpeg -f lavfi -i sine=duration=3 sample.wav   # 시험용 파일
+curl -F file=@sample.wav localhost:8080/api/v1/uploads
+curl localhost:8080/api/v1/uploads
+curl localhost:8080/api/v1/uploads/<id>
+```
+
+상태: `PENDING` → `READY`(통과) / `REJECTED`(파일 문제) / `FAILED`(시스템 문제)
+
+관리 화면: RabbitMQ `localhost:15672`, MinIO `localhost:9001`. 계정은 `env.example`에 있다.
+
+중지: `docker compose down`. 데이터까지 지우려면 `-v`를 붙여 MySQL과 MinIO를 함께 지운다. MySQL만 비우면 api가 MinIO에 저장된 지 7일이 지난 원본을 주인 없는 파일로 보고 지운다.
+
+## 테스트
+
+```sh
+./gradlew build
+```
+
+Testcontainers를 쓰므로 Docker가 켜져 있어야 한다.
+
+## 문서
+
+- [기술적 도전과 트러블슈팅](../../docs/technical-challenge.md)
