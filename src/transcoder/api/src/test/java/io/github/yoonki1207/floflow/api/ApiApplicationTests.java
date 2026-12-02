@@ -12,10 +12,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.jayway.jsonpath.JsonPath;
 import io.github.yoonki1207.floflow.api.config.S3Properties;
+import io.github.yoonki1207.floflow.api.domain.AudioFormat;
 import io.github.yoonki1207.floflow.api.domain.OutboxMessage;
+import io.github.yoonki1207.floflow.api.domain.Upload;
+import io.github.yoonki1207.floflow.api.domain.UploadStatus;
 import io.github.yoonki1207.floflow.api.repository.OutboxMessageRepository;
+import io.github.yoonki1207.floflow.api.repository.UploadRepository;
 import io.github.yoonki1207.floflow.api.service.OutboxRelay;
 import io.github.yoonki1207.floflow.api.service.OutboxService;
+import io.github.yoonki1207.floflow.api.service.PendingUploadTimeout;
 import io.github.yoonki1207.floflow.common.UploadQueues;
 import io.github.yoonki1207.floflow.common.UploadValidationRequest;
 import io.github.yoonki1207.floflow.common.UploadValidationResult;
@@ -69,6 +74,12 @@ class ApiApplicationTests {
 
     @Autowired
     OutboxService outboxService;
+
+    @Autowired
+    UploadRepository uploadRepository;
+
+    @Autowired
+    PendingUploadTimeout pendingUploadTimeout;
 
     @Test
     void contextLoads() {
@@ -193,6 +204,26 @@ class ApiApplicationTests {
         assertThatThrownBy(() -> outboxService.enqueue(UploadQueues.VALIDATION_REQUESTS,
                 new UploadValidationRequest(UUID.randomUUID(), "originals/x.wav")))
                 .isInstanceOf(IllegalTransactionStateException.class);
+    }
+
+    @Test
+    void failsOnlyUploadsStillPendingAfterTheDeadline() {
+        // Saved straight to the database, because only there can an upload be made an hour old.
+        Instant anHourAgo = Instant.now().minus(Duration.ofHours(1));
+        Upload overdue = uploadRepository.save(new Upload(UUID.randomUUID(), "overdue.wav", AudioFormat.WAV, 10, anHourAgo));
+        Upload recent = uploadRepository.save(new Upload(UUID.randomUUID(), "recent.wav", AudioFormat.WAV, 10, Instant.now()));
+        Upload decided = new Upload(UUID.randomUUID(), "decided.wav", AudioFormat.WAV, 10, anHourAgo);
+        decided.markReady();
+        uploadRepository.save(decided);
+
+        // The timer may run this too, at any moment; the outcome is the same either way.
+        pendingUploadTimeout.failOverdueUploads();
+
+        Upload overdueNow = uploadRepository.findById(overdue.getId()).orElseThrow();
+        assertThat(overdueNow.getStatus()).isEqualTo(UploadStatus.FAILED);
+        assertThat(overdueNow.getFailureReason()).isEqualTo("The server did not finish checking the file in time.");
+        assertThat(uploadRepository.findById(recent.getId()).orElseThrow().getStatus()).isEqualTo(UploadStatus.PENDING);
+        assertThat(uploadRepository.findById(decided.getId()).orElseThrow().getStatus()).isEqualTo(UploadStatus.READY);
     }
 
     private OutboxMessage outboxMessageFor(String uploadId) {

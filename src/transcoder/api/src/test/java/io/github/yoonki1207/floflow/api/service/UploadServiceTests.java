@@ -179,6 +179,19 @@ class UploadServiceTests {
     }
 
     @Test
+    void aVerdictThatArrivesLateReplacesFailed() {
+        // For example, the upload passed its deadline while RabbitMQ was down, and the check ran later.
+        Upload upload = upload("a.wav", AudioFormat.WAV);
+        upload.fail(PendingUploadTimeout.TIMED_OUT_REASON);
+        when(uploadRepository.findById(upload.getId())).thenReturn(Optional.of(upload));
+
+        service.applyValidationResult(UploadValidationResult.valid(upload.getId()));
+
+        assertThat(upload.getStatus()).isEqualTo(UploadStatus.READY);
+        assertThat(upload.getFailureReason()).isNull();
+    }
+
+    @Test
     void ignoresAVerdictForAnUnknownUpload() {
         UUID unknown = UUID.randomUUID();
         when(uploadRepository.findById(unknown)).thenReturn(Optional.empty());
