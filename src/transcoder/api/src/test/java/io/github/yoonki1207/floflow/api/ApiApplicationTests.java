@@ -21,6 +21,7 @@ import io.github.yoonki1207.floflow.api.repository.UploadRepository;
 import io.github.yoonki1207.floflow.api.service.OutboxRelay;
 import io.github.yoonki1207.floflow.api.service.OutboxService;
 import io.github.yoonki1207.floflow.api.service.PendingUploadTimeout;
+import io.github.yoonki1207.floflow.api.service.RejectedOriginalCleanup;
 import io.github.yoonki1207.floflow.common.UploadQueues;
 import io.github.yoonki1207.floflow.common.UploadValidationRequest;
 import io.github.yoonki1207.floflow.common.UploadValidationResult;
@@ -28,6 +29,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageBuilder;
@@ -41,7 +43,9 @@ import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.IllegalTransactionStateException;
+import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.S3Exception;
 
 /**
  * Runs the whole app against real MySQL, RabbitMQ, and MinIO containers. No worker runs here,
@@ -80,6 +84,9 @@ class ApiApplicationTests {
 
     @Autowired
     PendingUploadTimeout pendingUploadTimeout;
+
+    @Autowired
+    RejectedOriginalCleanup rejectedOriginalCleanup;
 
     @Test
     void contextLoads() {
@@ -224,6 +231,47 @@ class ApiApplicationTests {
         assertThat(overdueNow.getFailureReason()).isEqualTo("The server did not finish checking the file in time.");
         assertThat(uploadRepository.findById(recent.getId()).orElseThrow().getStatus()).isEqualTo(UploadStatus.PENDING);
         assertThat(uploadRepository.findById(decided.getId()).orElseThrow().getStatus()).isEqualTo(UploadStatus.READY);
+    }
+
+    @Test
+    void deletesOnlyOriginalsOfRejectedUploadsPastTheirRetention() {
+        Instant overAYearAgo = Instant.now().minus(Duration.ofDays(366));
+        Upload expired = storedUpload(overAYearAgo, upload -> upload.reject("Not PCM."));
+        Upload recent = storedUpload(Instant.now().minus(Duration.ofDays(364)), upload -> upload.reject("Not PCM."));
+        Upload ready = storedUpload(overAYearAgo, Upload::markReady);
+
+        // The timer may run this too, at any moment; the outcome is the same either way.
+        rejectedOriginalCleanup.deleteExpiredOriginals();
+
+        assertThat(originalExists(expired)).isFalse();
+        assertThat(uploadRepository.findById(expired.getId()).orElseThrow().getOriginalDeletedAt()).isNotNull();
+        assertThat(originalExists(recent)).isTrue();
+        assertThat(originalExists(ready)).isTrue();
+        assertThat(uploadRepository.findById(ready.getId()).orElseThrow().getOriginalDeletedAt()).isNull();
+    }
+
+    /** Stores an original and saves its row straight to the database, with the given age and status. */
+    private Upload storedUpload(Instant createdAt, Consumer<Upload> setStatus) {
+        Upload upload = new Upload(UUID.randomUUID(), "sample.wav", AudioFormat.WAV, WAV.length, createdAt);
+        setStatus.accept(upload);
+        s3Client.putObject(request -> request.bucket(s3Properties.bucket()).key(originalKey(upload)), RequestBody.fromBytes(WAV));
+        return uploadRepository.save(upload);
+    }
+
+    private boolean originalExists(Upload upload) {
+        try {
+            s3Client.headObject(request -> request.bucket(s3Properties.bucket()).key(originalKey(upload)));
+            return true;
+        } catch (S3Exception e) {
+            if (e.statusCode() == 404) {
+                return false;
+            }
+            throw e;
+        }
+    }
+
+    private static String originalKey(Upload upload) {
+        return "originals/" + upload.getId() + ".wav";
     }
 
     private OutboxMessage outboxMessageFor(String uploadId) {

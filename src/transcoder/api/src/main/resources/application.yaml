@@ -55,6 +55,12 @@ upload:
     deadline: 10m
     # How long the check waits after one run before it looks for overdue uploads again.
     check-delay-ms: 60000
+  rejected:
+    # How long the original of a REJECTED upload stays in storage, counted from the upload. The
+    # database row is kept either way.
+    retention: 365d
+    # How long the cleanup waits after one run before it looks for expired originals again.
+    cleanup-delay-ms: 3600000
 
 # S3-compatible storage. Locally this is the MinIO container from compose.yaml.
 storage:
