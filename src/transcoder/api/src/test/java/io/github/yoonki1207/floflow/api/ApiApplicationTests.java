@@ -18,6 +18,7 @@ import io.github.yoonki1207.floflow.api.domain.Upload;
 import io.github.yoonki1207.floflow.api.domain.UploadStatus;
 import io.github.yoonki1207.floflow.api.repository.OutboxMessageRepository;
 import io.github.yoonki1207.floflow.api.repository.UploadRepository;
+import io.github.yoonki1207.floflow.api.service.OrphanOriginalCleanup;
 import io.github.yoonki1207.floflow.api.service.OutboxCleanup;
 import io.github.yoonki1207.floflow.api.service.OutboxRelay;
 import io.github.yoonki1207.floflow.api.service.OutboxService;
@@ -91,6 +92,9 @@ class ApiApplicationTests {
 
     @Autowired
     OutboxCleanup outboxCleanup;
+
+    @Autowired
+    OrphanOriginalCleanup orphanOriginalCleanup;
 
     @Test
     void contextLoads() {
@@ -281,17 +285,47 @@ class ApiApplicationTests {
         return message;
     }
 
+    @Test
+    void deletesOnlyStoredOriginalsNoUploadRefersTo() {
+        // S3 sets a file's time when it is stored, so the test moves the cutoff instead of the file.
+        String orphan = "originals/" + UUID.randomUUID() + ".wav";
+        putObject(orphan);
+        Upload owned = storedUpload(Instant.now(), upload -> { });
+        String unknown = "originals/not-an-upload.wav";
+        putObject(unknown);
+        try {
+            // Within the grace period, the orphan might still be an upload whose row is on its way.
+            orphanOriginalCleanup.deleteOrphansStoredBefore(Instant.now().minus(Duration.ofMinutes(1)));
+            assertThat(objectExists(orphan)).isTrue();
+
+            orphanOriginalCleanup.deleteOrphansStoredBefore(Instant.now().plus(Duration.ofMinutes(1)));
+            assertThat(objectExists(orphan)).isFalse();
+            assertThat(originalExists(owned)).isTrue();
+            assertThat(objectExists(unknown)).isTrue();
+        } finally {
+            s3Client.deleteObject(request -> request.bucket(s3Properties.bucket()).key(unknown));
+        }
+    }
+
     /** Stores an original and saves its row straight to the database, with the given age and status. */
     private Upload storedUpload(Instant createdAt, Consumer<Upload> setStatus) {
         Upload upload = new Upload(UUID.randomUUID(), "sample.wav", AudioFormat.WAV, WAV.length, createdAt);
         setStatus.accept(upload);
-        s3Client.putObject(request -> request.bucket(s3Properties.bucket()).key(originalKey(upload)), RequestBody.fromBytes(WAV));
+        putObject(originalKey(upload));
         return uploadRepository.save(upload);
     }
 
+    private void putObject(String key) {
+        s3Client.putObject(request -> request.bucket(s3Properties.bucket()).key(key), RequestBody.fromBytes(WAV));
+    }
+
     private boolean originalExists(Upload upload) {
+        return objectExists(originalKey(upload));
+    }
+
+    private boolean objectExists(String key) {
         try {
-            s3Client.headObject(request -> request.bucket(s3Properties.bucket()).key(originalKey(upload)));
+            s3Client.headObject(request -> request.bucket(s3Properties.bucket()).key(key));
             return true;
         } catch (S3Exception e) {
             if (e.statusCode() == 404) {

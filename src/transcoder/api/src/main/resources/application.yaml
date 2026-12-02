@@ -66,6 +66,12 @@ upload:
     retention: 365d
     # How long the cleanup waits after one run before it looks for expired originals again.
     cleanup-delay-ms: 3600000
+  orphan:
+    # A stored original with no upload row is deleted once it is this old. Until then it may
+    # belong to an upload whose row is not committed yet.
+    grace-period: 7d
+    # How long the cleanup waits after one run before it lists stored originals again.
+    cleanup-delay-ms: 86400000
 
 # S3-compatible storage. Locally this is the MinIO container from compose.yaml.
 storage:
