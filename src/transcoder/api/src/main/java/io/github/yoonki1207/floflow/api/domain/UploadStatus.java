@@ -15,8 +15,9 @@ public enum UploadStatus {
     REJECTED,
 
     /**
-     * The worker gave up before reaching a verdict, for example because storage was
-     * unreachable. The system is the problem; the file itself may be fine.
+     * No verdict was reached: the worker gave up, for example because storage was unreachable,
+     * or no verdict arrived before the deadline. The system is the problem; the file itself may
+     * be fine. A verdict that arrives later still replaces this status.
      */
     FAILED
 

@@ -48,6 +48,14 @@ outbox:
     # How long the relay waits after one run before it looks for unsent messages again.
     fixed-delay-ms: 1000
 
+upload:
+  pending:
+    # An upload still PENDING this long after it was created is marked FAILED. Keep it well
+    # above the slowest normal check, or a broker outage turns good uploads into FAILED ones.
+    deadline: 10m
+    # How long the check waits after one run before it looks for overdue uploads again.
+    check-delay-ms: 60000
+
 # S3-compatible storage. Locally this is the MinIO container from compose.yaml.
 storage:
   s3:
