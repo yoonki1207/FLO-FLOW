@@ -185,8 +185,9 @@ class ApiApplicationTests {
 
         rabbitTemplate.send(UploadQueues.VALIDATION_RESULTS, unreadable);
 
-        // The api retries, gives up, and rejects it; RabbitMQ then moves it to the dead-letter queue.
-        Message deadLettered = rabbitTemplate.receive(UploadQueues.VALIDATION_RESULTS_DLQ, 20_000);
+        // The api retries for about 31 seconds, gives up, and rejects it; RabbitMQ then moves it
+        // to the dead-letter queue.
+        Message deadLettered = rabbitTemplate.receive(UploadQueues.VALIDATION_RESULTS_DLQ, 60_000);
         assertThat(deadLettered).isNotNull();
         assertThat(new String(deadLettered.getBody(), StandardCharsets.UTF_8)).isEqualTo("this is not JSON");
     }

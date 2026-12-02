@@ -10,8 +10,15 @@ spring:
     listener:
       simple:
         retry:
-          # A message that fails is tried again a few times, then dropped instead of looping forever.
+          # A request that fails is tried again 5 more times, waiting 1, 2, 4, 8, then 16 seconds
+          # in between, so a storage outage of up to about 30 seconds does not fail the upload.
+          # After the last attempt the request is rejected and goes to its dead-letter queue,
+          # where the api marks the upload FAILED.
           enabled: true
+          max-retries: 5
+          initial-interval: 1s
+          multiplier: 2
+          max-interval: 16s
 
 # S3-compatible storage. Locally this is the MinIO container from compose.yaml.
 storage:
