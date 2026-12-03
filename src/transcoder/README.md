@@ -15,6 +15,7 @@ api ← RabbitMQ ← worker  검증 결과
 
 - `api` (8080): HTTP API. MySQL은 api만 읽고 쓴다.
 - `worker` (8081): 큐에서 받은 파일을 FFmpeg 도구로 처리한다. DB에 접근하지 않는다.
+- `transcode-worker`: 원본을 FFmpeg로 AAC(64/128/256kbps) HLS로 변환한다. 지금은 변환 기능만 있고 파이프라인에는 아직 연결되지 않았다.
 - `common`: 큐 이름과 메시지 타입.
 
 ## 구현 상태

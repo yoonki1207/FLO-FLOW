@@ -1,3 +1,3 @@
 rootProject.name = 'transcoder'
 
-include 'common', 'api', 'worker'
+include 'common', 'api', 'worker', 'transcode-worker'

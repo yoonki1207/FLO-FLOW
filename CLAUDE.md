@@ -14,9 +14,10 @@ Stack: Java 21, Spring Boot 4.2, Gradle with the Groovy DSL (use the wrapper; Gr
 
 Modules:
 
-- `common` is a plain Java library shared by both apps. It holds the queue names and the message types sent over them.
+- `common` is a plain Java library shared by the apps. It holds the queue names and the message types sent over them.
 - `api` is a Spring Boot app on port 8080 for the HTTP API. It owns the database: the schema lives in Flyway migrations in `api/src/main/resources/db/migration`, and only `api` reads or writes MySQL.
-- `worker` is a Spring Boot app on port 8081 that takes work off the queue and runs FFmpeg tools on stored files. It has no database access. It reports results back to `api` over the queue, which keeps the app that parses untrusted files away from the database credentials.
+- `worker` is a Spring Boot app on port 8081 that takes work off the queue and checks stored uploads with FFmpeg tools. It has no database access. It reports results back to `api` over the queue, which keeps the app that parses untrusted files away from the database credentials.
+- `transcode-worker` is a Spring Boot app that transcodes stored originals with FFmpeg into AAC at several bitrates, as HLS. It is separate from `worker` so that transcoding, which is heavy on CPU, can be scaled on its own. Like `worker`, it has no database access.
 
 `api` never publishes to RabbitMQ directly when it also writes to MySQL. It records the message with `OutboxService.enqueue` in the same transaction as its database changes, and `OutboxRelay` publishes it, marking it sent only after the broker confirms it. Consumers must therefore tolerate the same message arriving twice.
 
@@ -25,7 +26,7 @@ Inside each app, packages are split by layer: `controller`, `listener` for queue
 Run these from `src/transcoder`:
 
 - `docker compose up -d --wait` starts RabbitMQ, MySQL, and MinIO. `docker compose down` stops them and keeps the data; add `-v` to delete the data too.
-- `./gradlew build` compiles everything and runs all tests. The tests use Testcontainers, so Docker must be running. The worker and its tests run `ffmpeg` and `ffprobe`, so FFmpeg must be installed and on the PATH.
+- `./gradlew build` compiles everything and runs all tests. The tests use Testcontainers, so Docker must be running. `worker`, `transcode-worker`, and their tests run `ffmpeg` and `ffprobe`, so FFmpeg must be installed and on the PATH.
 - `./gradlew :api:test --tests 'io.github.yoonki1207.floflow.api.ApiApplicationTests'` runs one test class. Append `.methodName` to run one test.
 - `./gradlew :api:bootRun` and `./gradlew :worker:bootRun` run an app against the Compose infrastructure.
 - `curl localhost:8080/actuator/health` (api) and `curl localhost:8081/actuator/health` (worker) show whether each app reaches its infrastructure.
