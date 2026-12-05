@@ -19,6 +19,20 @@ public class AudioProbe {
 
     private static final long TIMEOUT_SECONDS = 30;
 
+    /** The exit code ffprobe uses when it read the input and could not make sense of it. */
+    private static final int UNREADABLE_INPUT = 1;
+
+    private final String ffprobe;
+
+    public AudioProbe() {
+        this("ffprobe");
+    }
+
+    /** Runs the given program in place of ffprobe, so a test can stand in one that is killed. */
+    AudioProbe(String ffprobe) {
+        this.ffprobe = ffprobe;
+    }
+
     /**
      * What ffprobe found.
      *
@@ -32,11 +46,13 @@ public class AudioProbe {
     /**
      * Runs ffprobe on a local file. The uploaded file is only read as data; it is never run.
      *
-     * @return what ffprobe found, or empty when it could not read the file as media
+     * @return what ffprobe found, or empty when ffprobe read the file and could not make sense of it
+     * @throws IllegalStateException when ffprobe did not finish in time, or stopped before it
+     *         judged the file
      */
     public Optional<ProbedAudio> probe(Path file) {
         List<String> command = List.of(
-                "ffprobe",
+                ffprobe,
                 "-v", "error",
                 // Local files only, so a crafted file cannot make ffprobe fetch something else.
                 "-protocol_whitelist", "file",
@@ -54,8 +70,18 @@ public class AudioProbe {
                 process.destroyForcibly();
                 throw new IllegalStateException("ffprobe did not finish within " + TIMEOUT_SECONDS + " seconds");
             }
-            if (process.exitValue() != 0) {
+            int exitCode = process.exitValue();
+            if (exitCode == UNREADABLE_INPUT) {
                 return Optional.empty();
+            }
+            if (exitCode != 0) {
+                // ffprobe stopped before judging the file, for example killed by the operating
+                // system when memory ran out. Java reports such a process as 128 + the signal
+                // number (137 for SIGKILL). The file may be fine, so this throws: the listener
+                // retries, and if every retry fails the request goes to its dead-letter queue and
+                // the upload is marked FAILED, not REJECTED.
+                throw new IllegalStateException(
+                        "ffprobe stopped with exit code " + exitCode + " before it judged the file");
             }
 
             // The output is a few short lines, such as "codec_name=pcm_s16le" and "format_name=wav".
