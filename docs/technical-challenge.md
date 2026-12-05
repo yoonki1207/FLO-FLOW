@@ -2,6 +2,7 @@
 
 1. [처리 불가 파일이 남는 문제](#처리-불가-파일이-남는-문제): RabbitMQ 장애 때 업로드가 `PENDING`에 멈추던 문제를 Transactional Outbox로 해결
 2. [AI 리뷰가 일어날 수 없는 경우를 버그로 판단한 문제](#ai-리뷰가-일어날-수-없는-경우를-버그로-판단한-문제): 문제를 판단하는 기준을 저장소 규칙으로 정리
+3. [판정이 사라지면 정상 파일이 `FAILED`로 끝나는 문제](#판정이-사라지면-정상-파일이-failed로-끝나는-문제): worker의 판정이 api에 도착하지 못해 정상 파일이 `FAILED`로 굳던 문제를, `PENDING` 업로드의 검증 요청을 outbox에 다시 써서 해결
 
 ---
 
@@ -62,13 +63,13 @@ RabbitMQ 장애가 나면, 이미 S3와 DB에 저장된 업로드가 더 이상 
 
 **이후 해결한 과제**
 
-- 판정을 DB에 반영할 때 MySQL이 꺼져 있으면, 판정이 결과 DLQ에 갇히고 행은 `PENDING`으로 남았다. outbox로는 막을 수 없다. → `PENDING` 마감 시간을 넣었다(PR #10). 10분 안에 판정이 반영되지 않으면 `FAILED`로 바꾼다.
+- 판정을 DB에 반영할 때 MySQL이 꺼져 있으면, 판정이 결과 DLQ에 갇히고 행은 `PENDING`으로 남았다. outbox로는 막을 수 없다. → `PENDING` 마감 시간을 넣었다(PR #10). 10분 안에 판정이 반영되지 않으면 `FAILED`로 바꿨다. 그 뒤 `FAILED`로 바꾸기 전에 검증을 다시 요청하도록 고쳤다([판정이 사라지면 정상 파일이 `FAILED`로 끝나는 문제](#판정이-사라지면-정상-파일이-failed로-끝나는-문제)).
 - MySQL 장애 때 남는 주인 없는 S3 파일 → 저장된 지 7일이 지나면 지운다(PR #13).
 - 보낸 outbox 행 → 보낸 지 7일이 지나면 지운다(PR #12).
 
 **남은 과제**
 
-- worker가 판정을 보낼 때는 아직 수신 확인을 받지 않는다.
+- worker가 판정을 보낼 때는 아직 수신 확인을 받지 않는다. 판정이 사라지면 10분 뒤의 재요청이 복구한다([판정이 사라지면 정상 파일이 `FAILED`로 끝나는 문제](#판정이-사라지면-정상-파일이-failed로-끝나는-문제)).
 - api를 여러 대 띄우면 릴레이가 같은 행을 동시에 보낼 수 있다. 행 잠금(`SKIP LOCKED`)이 필요하다.
 
 ---
@@ -170,3 +171,231 @@ AI의 판단 과정을 되짚으면 네 가지가 겹쳤다.
 **남은 과제**
 
 - 규칙이 실제로 지켜지는지는 이후의 리뷰와 작업에서 확인해야 한다.
+
+---
+
+## 판정이 사라지면 정상 파일이 `FAILED`로 끝나는 문제
+
+worker가 보낸 판정이 api에 도착하지 못하면, 파일이 정상인데도 업로드가 `FAILED`가 되고 다시는 바뀌지 않던 문제. 판정 없이 10분이 지난 업로드의 검증 요청을 outbox에 다시 쓰도록 해서 해결했다.
+
+### S — 상황
+
+업로드 하나가 `READY`가 되려면 메시지가 두 번 오간다.
+
+| 단계 | 하는 일 | 쓰는 곳 |
+|---|---|---|
+| 1 | api가 업로드 행(`PENDING`)과 검증 요청을 한 트랜잭션에 저장한다 | 테이블 `uploads`, `outbox_messages` |
+| 2 | 릴레이(`OutboxRelay`)가 요청을 발행하고, 수신 확인을 받은 뒤 `published_at`을 채운다 | 큐 `upload.validation.requests` |
+| 3 | worker가 요청을 받아 S3의 원본을 ffprobe로 검사하고, 판정을 발행한 뒤 요청을 ack 한다 | 큐 `upload.validation.results` |
+| 4 | api가 판정을 받아 `uploads.status`를 `READY` 또는 `REJECTED`로 바꾼다 | 테이블 `uploads` |
+
+**분석 (2026-12-04)**: outbox가 메시지를 잃는 경로가 있는지, 코드를 한 단계씩 따라가며 확인했다.
+
+1~2단계(api → RabbitMQ)에서는 유실 경로를 찾지 못했다. 실패는 모두 "행이 안 보낸 상태(`published_at IS NULL`)로 남고, 릴레이가 다음 실행에 다시 보낸다"로 끝난다.
+
+| 가정 | `OutboxRelay`에서 일어나는 일 | 결과 |
+|---|---|---|
+| RabbitMQ가 꺼져 있다 | `AmqpConnectException`을 잡고 그 실행을 멈춘다 | 행이 남는다. 지연 |
+| 보낼 큐가 없다 | 브로커가 ack를 보내면서 메시지를 반송한다. `correlation.getReturned() != null`이라 예외를 던진다 | 행이 남는다. 지연 |
+| 브로커가 nack를 보낸다 | `confirm.ack()`가 `false`라 예외를 던진다 | 행이 남는다. 재시도 |
+| 수신 확인이 5초 안에 오지 않는다 | `TimeoutException`을 예외로 바꿔 던진다 | 행이 남는다. 다시 보내므로 중복될 수 있다 |
+| 수신 확인을 받고 `published_at`을 쓰기 전에 api가 죽는다 | UPDATE가 실행되지 않는다 | 행이 남는다. 중복 1건 |
+| 수신 확인을 받았는데 UPDATE가 실패한다(MySQL 장애) | 예외가 `relayPending` 밖으로 나간다 | 행이 남는다. 중복 |
+| RabbitMQ가 재시작한다 | 큐는 durable, 메시지는 persistent이다 | 메시지가 남는다 |
+| 정리 작업(`OutboxCleanup`)이 안 보낸 행을 지운다 | 삭제 조건이 `published_at < :cutoff`이고, `NULL`은 이 비교에서 참이 되지 않는다 | 일어나지 않는다 |
+
+"큐가 없는데 보냄으로 표시되는 경우"는 따로 확인했다. 반송(return) 정보가 수신 확인(confirm)보다 늦게 붙으면 `getReturned()`가 `null`인 채로 검사를 통과하기 때문이다. spring-rabbit 4.2.0의 `PublisherCallbackChannelImpl` 바이트코드를 읽어 다음을 확인했다.
+
+- 반송 처리: `handle(Return)` → `findConfirm` → `CorrelationData.setReturned`
+- 수신 확인 처리: `doProcessAck` → `CorrelationData.getFuture().complete`
+- 둘 다 콜백 안에서 바로 실행된다. 다른 스레드로 넘기지 않는다.
+
+RabbitMQ는 `basic.return`을 `basic.ack`보다 먼저 보내므로, 반송 정보가 항상 먼저 붙는다. 실제 브로커로 도는 통합 테스트 `ApiApplicationTests.keepsAnOutboxMessageNoQueueAccepts`도 통과한다.
+
+3~4단계(worker → api)는 outbox가 보장하는 구간이 아니다. 여기서 판정이 사라지는 경로가 세 가지 있다.
+
+1. **worker가 판정을 보낼 때 수신 확인을 받지 않는다.** `UploadValidationRequestListener.onRequest`는 `rabbitTemplate.convertAndSend(UploadQueues.VALIDATION_RESULTS, result)`를 부르고 끝난다. worker의 `application.yaml`에는 `publisher-confirm-type`도 `template.mandatory`도 없다. `upload.validation.results` 큐가 없을 때 발행하면 브로커는 메시지를 버리고 worker는 예외를 받지 않는다. 메서드가 정상 종료하므로 요청은 ack 되어 큐에서 사라진다. RabbitMQ는 이미 있는 큐의 설정을 바꾸지 못해서 큐 선언을 바꿀 때는 큐를 지워야 하는데, api가 꺼져 있고 worker만 떠 있는 동안 `upload.validation.results`를 지우면 이 경로를 탄다.
+2. **api가 판정을 DB에 쓰지 못한다.** MySQL이 꺼져 있으면 api의 리스너가 1, 2, 4, 8, 16초 간격으로 다섯 번 재시도한 뒤 판정을 거부하고, RabbitMQ가 그 판정을 `upload.validation.results.dlq`로 옮긴다. 이 큐를 읽는 소비자는 없다.
+3. **메시지가 든 큐를 사람이 비우거나 지운다.**
+
+세 경우 모두 api 쪽에 남는 상태가 같다.
+
+| 곳 | 상태 |
+|---|---|
+| `uploads` | `status = 'PENDING'` |
+| `outbox_messages` | 요청 행의 `published_at`이 채워져 있다. 릴레이는 `published_at IS NULL`인 행만 읽으므로 이 행을 다시 보내지 않는다 |
+| `upload.validation.requests` | 0건. worker가 이미 ack 했다 |
+| `upload.validation.results` | 0건 |
+
+이 상태를 처리하는 것은 `PendingUploadTimeout`뿐이었다. 60초마다 "만든 지 10분이 지났는데 아직 `PENDING`인 업로드"를 `FAILED`로 바꾼다. 원인은 보지 않는다.
+
+**재현 (2026-12-05)**: 고치기 전 코드(main, `0e1e862`)의 api와 worker를 jar로 띄웠다. RabbitMQ 4, MySQL 8.4, MinIO는 개발용 Compose와 포트가 다른 임시 컨테이너를 썼다. 기다리는 시간을 줄이려고 마감 시간을 10분에서 120초로, 검사 주기를 60초에서 5초로 바꿨다. 판정은 경로 3의 방법(큐 비우기)으로 없앴다. 경로 1과 2는 따로 재현하지 않았다. 시각은 업로드한 순간부터 센 초이고, 상태와 큐 건수는 2초마다 조회했다.
+
+| 시각 | 한 일 | `uploads.status` | `…requests` | `…results` |
+|---|---|---|---|---|
+| 0초 | worker를 끈 채 3초짜리 WAV를 업로드했다 | `PENDING` | 1건 | 0건 |
+| 1초 | api를 종료했다. 결과 큐를 읽는 소비자가 없어진다 | `PENDING` | 1건 | 0건 |
+| 3초 | worker를 시작했다. worker 로그: `Upload cce7404d-… is valid` | `PENDING` | 0건 | 1건 |
+| 4초 | `rabbitmqctl purge_queue upload.validation.results`로 판정을 지웠다 | `PENDING` | 0건 | 0건 |
+| 9초 | api를 다시 시작했다 | `PENDING` | 0건 | 0건 |
+| 122.9초 | api 로그: `Marked 1 upload(s) FAILED: still PENDING 120 seconds after they were created` | `FAILED` | 0건 | 0건 |
+| 150초 | 관찰을 끝냈다 | `FAILED` | 0건 | 0건 |
+
+- worker는 이 파일을 정상(`valid`)으로 판정했다. 그런데 업로드는 `FAILED`이고 실패 사유는 `The server did not finish checking the file in time.`이다.
+- `outbox_messages`에 이 업로드의 행은 1개이고 `published_at`이 채워져 있다. 요청도 판정도 남아 있지 않으므로 이 업로드가 `READY`로 바뀔 길이 없다.
+- 사용자는 같은 파일을 다시 올려야 한다.
+
+### T — 과제
+
+- 판정이 사라진 업로드가 사람 손을 거치지 않고 `READY` 또는 `REJECTED`에 도달하게 한다.
+- 끝까지 응답이 없는 업로드는 전처럼 `FAILED`로 끝나게 한다. `PENDING`에 영원히 머무는 업로드가 생기면 안 된다.
+- 기존 규칙을 지킨다. api는 MySQL에 쓰는 일과 함께 RabbitMQ에 직접 발행하지 않고 outbox를 거친다. worker는 DB에 접근하지 않는다.
+
+### A — 행동
+
+**1. 대안 검토.**
+
+| 대안 | 막는 경로 | 판단 |
+|---|---|---|
+| worker가 판정을 보낼 때 수신 확인을 받는다 | 1 | 경로 2, 3이 그대로 남는다 |
+| api가 `upload.validation.results.dlq`를 읽어 판정을 다시 반영한다 | 2 | 경로 1, 3이 그대로 남는다 |
+| 릴레이가 이미 보낸 행을 다시 보낸다 | 1, 2, 3 | 릴레이는 `published_at IS NULL`인 행만 읽고 업로드 상태를 모른다. 어느 행을 다시 보낼지 정할 수 없다 |
+| `PENDING`이 오래된 업로드의 검증 요청을 outbox에 새로 쓴다 | 1, 2, 3 | **선택** |
+
+고른 방법은 원인을 구분하지 않으므로 세 경로를 모두 복구한다. 같은 요청이 두 번 처리되어도 결과가 같아서 가능하다.
+
+- worker는 같은 파일에 같은 판정을 낸다.
+- `UploadService.applyValidationResult`는 판정대로 상태를 덮어쓴다. 같은 판정을 두 번 적용해도 결과가 같다.
+- `UploadService.markValidationFailed`(요청이 DLQ로 간 경우)는 상태가 `PENDING`일 때만 `FAILED`로 바꾼다.
+
+**2. 설계.**
+
+- 다시 보내는 주체는 릴레이가 아니라 `PendingUploadTimeout`이다. 업로드 상태를 아는 쪽이 새 요청 행을 쓰고, 릴레이는 그 행을 첫 요청과 똑같이 발행한다. `OutboxRelay`는 바꾸지 않았다.
+- `uploads`에 `validation_requested_at`(마지막으로 검증을 요청한 시각) 컬럼을 더했다. 재요청 조건은 "`status`가 `PENDING`이고 `validation_requested_at`이 10분보다 오래됨"이다.
+- 재요청 횟수를 세는 컬럼은 두지 않았다. 횟수의 상한은 기존 마감 시간이 맡는다. 마감 시간은 `created_at`부터 세므로, 요청은 0분, 10분, 20분에 나가고 30분에 `FAILED`가 된다.
+- 한 번 실행할 때 `FAILED` 처리를 먼저 하고 재요청을 나중에 한다. 순서가 반대면 마감 시간이 지난 업로드에 요청을 한 번 더 쓴 직후 `FAILED`로 바꾸게 된다.
+
+| 설정 (api의 `application.yaml`) | 값 | 뜻 |
+|---|---|---|
+| `upload.pending.request-again-after` | `10m` (새로 추가) | 마지막 요청 뒤 이만큼 지나도 `PENDING`이면 다시 요청한다 |
+| `upload.pending.deadline` | `30m` (전에는 `10m`) | 만든 뒤 이만큼 지나도 `PENDING`이면 `FAILED`로 바꾼다 |
+| `upload.pending.check-delay-ms` | `60000` (그대로) | 위 두 가지를 확인하는 주기 |
+
+**3. 구현.**
+
+마이그레이션 `V5__track_validation_requests.sql`. 이미 있던 행은 만들 때 한 번 요청한 것이므로 `created_at` 값으로 채운다.
+
+```sql
+ALTER TABLE uploads
+    ADD COLUMN validation_requested_at DATETIME(6) NULL;
+
+UPDATE uploads SET validation_requested_at = created_at;
+
+ALTER TABLE uploads
+    MODIFY COLUMN validation_requested_at DATETIME(6) NOT NULL;
+```
+
+`Upload` 생성자에 한 줄을 더했다. 첫 요청은 업로드 행과 같은 트랜잭션에서 쓰이므로 만든 시각이 곧 첫 요청 시각이다. `UploadService.upload`는 바꾸지 않았다.
+
+```java
+this.validationRequestedAt = createdAt;
+```
+
+`UploadRepository`에 메서드 두 개를 더했다.
+
+```java
+List<Upload> findByStatusAndValidationRequestedAtBefore(UploadStatus status, Instant cutoff);
+
+@Transactional
+@Modifying
+@Query("update Upload u set u.validationRequestedAt = :requestedAt where u.id = :id")
+int markValidationRequested(UUID id, Instant requestedAt);
+```
+
+`PendingUploadTimeout`은 타이머가 부르는 메서드 하나에서 두 가지를 차례로 한다.
+
+```java
+@Scheduled(fixedDelayString = "${upload.pending.check-delay-ms:60000}")
+public void checkPendingUploads() {
+    failOverdueUploads();        // created_at이 30분보다 오래된 PENDING → FAILED (전부터 있던 UPDATE)
+    requestValidationAgain();    // 남은 PENDING 중 마지막 요청이 10분보다 오래된 것 → 새 요청
+}
+
+public int requestValidationAgain() {
+    Instant now = Instant.now();
+    List<Upload> waiting = uploadRepository.findByStatusAndValidationRequestedAtBefore(
+            UploadStatus.PENDING, now.minus(requestAgainAfter));
+
+    for (Upload upload : waiting) {
+        transaction.executeWithoutResult(status -> {
+            uploadRepository.markValidationRequested(upload.getId(), now);
+            outbox.enqueue(UploadQueues.VALIDATION_REQUESTS, new UploadValidationRequest(
+                    upload.getId(), UploadService.originalKey(upload.getId(), upload.getFormat())));
+        });
+    }
+    // 이하 로그 출력과 반환
+}
+```
+
+- 업로드 하나마다 트랜잭션 하나를 쓴다. 요청 시각의 UPDATE와 outbox 행의 INSERT가 함께 커밋되거나 함께 취소된다.
+  - outbox 행만 저장되면, 다음 실행(60초 뒤)이 같은 업로드를 다시 찾아 요청을 또 쓴다.
+  - 요청 시각만 바뀌면, 그 10분 동안 요청이 나가지 않는다.
+- `OutboxService.enqueue`는 `Propagation.MANDATORY`라서, 이 트랜잭션 밖에서 부르면 예외가 난다.
+- 새 요청의 내용은 첫 요청과 같다. 업로드 id와 원본 키 `originals/{id}.{확장자}`이다. worker는 첫 요청과 재요청을 구분하지 않는다.
+- `markValidationRequested`는 컬럼 하나만 바꾸는 UPDATE이다. 엔티티를 읽어 `save`하면 모든 컬럼을 다시 쓴다. 그러면 조회한 뒤 저장하기 전에 판정이 반영되어 `READY`가 된 행을, 조회할 때의 `PENDING`으로 덮어쓴다.
+- 조회와 UPDATE 사이에 판정이 도착하면 요청이 한 번 더 나간다. worker가 같은 판정을 다시 보내고 상태는 그대로다. 이 경우를 막는 조건은 넣지 않았다.
+
+**4. 테스트.**
+
+| 테스트 | 확인하는 것 |
+|---|---|
+| `PendingUploadTimeoutTests.asksAgainAboutPendingUploadsWhoseLastRequestIsOld` | 조회 기준 시각이 "지금 − 10분"이다. outbox에 `UploadValidationRequest(업로드 id, "originals/{id}.flac")`가 쓰인다. 요청 시각이 지금으로 바뀐다 |
+| `PendingUploadTimeoutTests.givesUpOnOverdueUploadsBeforeAskingAgain` | `FAILED` 처리가 재요청 조회보다 먼저 실행된다 |
+| `PendingUploadTimeoutTests.failsUploadsCreatedMoreThanTheDeadlineAgo` | 전부터 있던 테스트. 마감 기준만 30분으로 바꿨다 |
+| `ApiApplicationTests.asksTheWorkerAgainAboutAnUploadStillPendingAfterItsLastRequest` | 실제 MySQL과 RabbitMQ로 돈다. 11분 전에 만든 `PENDING` 업로드를 DB에 직접 넣고 재요청을 실행한 뒤, `upload.validation.requests` 큐에서 그 업로드의 요청을 꺼내 확인한다. 방금 만든 `PENDING` 업로드와 11분 전에 만든 `READY` 업로드에는 outbox 행이 생기지 않는다 |
+
+V5는 행이 이미 있는 테이블에 따로 적용해 보았다. `created_at`이 `2026-11-01 00:00:00.000000`인 행의 `validation_requested_at`이 같은 값으로 채워졌고, 컬럼은 `datetime(6) NOT NULL`이 되었다.
+
+### R — 결과
+
+같은 유실을 고친 코드로 다시 재현했다. 재요청 간격은 10분 대신 40초, 마감 시간은 30분 대신 120초, 검사 주기는 60초 대신 5초로 줄였다. 재요청과 `FAILED` 시각은 DB의 시각 컬럼과 api 로그에서 읽었다.
+
+**판정이 사라진 경우** (S의 재현과 같은 순서)
+
+| | 적용 전 | 적용 후 |
+|---|---|---|
+| 4초: 판정을 지운 직후 | `PENDING`, 큐 네 개 모두 0건 | `PENDING`, 큐 네 개 모두 0건 |
+| 42.7초 | `PENDING` | 재요청. api 로그: `Asked the worker again to check 1 upload(s): still PENDING 40 seconds after the last request` |
+| 43초 | `PENDING` | `READY` |
+| 122.9초 | `FAILED` | `READY` |
+| 이 업로드의 `outbox_messages` 행 | 1개 | 2개 (업로드 0.01초 뒤, 42.7초 뒤에 생성) |
+| 최종 상태 | `FAILED`, 실패 사유 `The server did not finish checking the file in time.` | `READY`, 실패 사유 `NULL` |
+
+**끝까지 응답이 없는 경우** (worker를 끈 채 업로드)
+
+| 시각 | 일어난 일 | `uploads.status` | `upload.validation.requests` |
+|---|---|---|---|
+| 0초 | 업로드. 첫 요청(outbox 행 3)이 0.8초 뒤 발행됐다 | `PENDING` | 1건 |
+| 43.8초 | 재요청(outbox 행 4) | `PENDING` | 2건 |
+| 84.0초 | 재요청(outbox 행 5) | `PENDING` | 3건 |
+| 124.2초 | api 로그: `Marked 1 upload(s) FAILED: still PENDING 120 seconds after they were created` | `FAILED` | 3건 |
+| 128초 | worker를 시작했다. 밀린 요청 3건을 모두 검사했다(worker 로그에 `is valid` 3번) | `READY` | 0건 |
+
+- 요청은 세 번으로 끝났다. 마감 뒤에는 더 나가지 않았다.
+- 재요청 시각이 40초, 80초가 아니라 43.8초, 84.0초인 것은 검사 주기가 5초이기 때문이다. 기본 설정에서는 60초까지 늦을 수 있다.
+- `FAILED` 뒤에 도착한 판정이 상태를 `READY`로 바꿨다. 이것은 전부터 있던 동작이다. 판정은 현재 상태와 관계없이 반영된다.
+- worker는 같은 파일을 세 번 검사했다. 판정 세 건이 모두 `valid`라서 상태는 처음 정해진 뒤 바뀌지 않았다.
+
+api 테스트는 54개에서 57개가 되었고 모두 통과한다.
+
+**대가**
+
+- `FAILED`까지 걸리는 시간이 10분에서 30분으로 늘었다.
+- worker가 10분 넘게 밀리거나 꺼져 있으면 같은 업로드를 최대 세 번 검사한다. 검사 한 번은 원본을 S3에서 내려받는 일을 포함한다. 1GB 원본이면 내려받기가 세 번이다.
+
+**남은 과제**
+
+- worker는 여전히 수신 확인 없이 판정을 보낸다. 판정이 사라지면 복구는 되지만 재요청 간격(10분)만큼 늦는다.
+- 재요청은 "검증이 느린 것"과 "메시지가 사라진 것"을 구분하지 못한다. 위의 중복 검사가 그 결과다.
+- api를 여러 대 띄우면 재요청도 중복된다. `PendingUploadTimeout`의 조회에는 잠금이 없어서, 두 인스턴스가 같은 업로드를 읽고 각자 요청을 쓴다.
+- 분석에서 찾은 릴레이의 중복 전송은 고치지 않았다. 릴레이는 수신 확인을 5초(`CONFIRM_TIMEOUT_SECONDS`) 안에 받지 못하면 그 행을 안 보낸 것으로 두고, 1초(`outbox.relay.fixed-delay-ms`) 뒤의 다음 실행에서 다시 보낸다. 밀린 행이 1개이고 브로커가 수신 확인을 계속 미루면, 약 6초마다 같은 메시지를 한 번씩 더 보낸다. 10분이면 약 100번이다. 유실이 아니라 중복이다. 이 상황은 재현하지 않았고 코드에서 읽어 낸 것이다.

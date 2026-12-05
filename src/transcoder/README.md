@@ -22,7 +22,7 @@ api ← RabbitMQ ← worker  검증 결과
 
 - [x] 업로드 (WAV, FLAC, 1GB 이하)
 - [x] worker 검증 (ffprobe)
-- [x] 장애 대응 (outbox, DLQ, PENDING 마감 시간)
+- [x] 장애 대응 (outbox, DLQ, PENDING 재요청과 마감 시간)
 - [x] 정리 작업 (거부된 원본, 주인 없는 원본, 보낸 outbox 행)
 - [ ] AAC 변환 (여러 비트레이트)
 - [ ] HLS 세그먼트
