@@ -14,9 +14,12 @@ import com.jayway.jsonpath.JsonPath;
 import io.github.yoonki1207.floflow.api.config.S3Properties;
 import io.github.yoonki1207.floflow.api.domain.AudioFormat;
 import io.github.yoonki1207.floflow.api.domain.OutboxMessage;
+import io.github.yoonki1207.floflow.api.domain.TranscodeJob;
+import io.github.yoonki1207.floflow.api.domain.TranscodeJobStatus;
 import io.github.yoonki1207.floflow.api.domain.Upload;
 import io.github.yoonki1207.floflow.api.domain.UploadStatus;
 import io.github.yoonki1207.floflow.api.repository.OutboxMessageRepository;
+import io.github.yoonki1207.floflow.api.repository.TranscodeJobRepository;
 import io.github.yoonki1207.floflow.api.repository.UploadRepository;
 import io.github.yoonki1207.floflow.api.service.OrphanOriginalCleanup;
 import io.github.yoonki1207.floflow.api.service.OutboxCleanup;
@@ -24,6 +27,8 @@ import io.github.yoonki1207.floflow.api.service.OutboxRelay;
 import io.github.yoonki1207.floflow.api.service.OutboxService;
 import io.github.yoonki1207.floflow.api.service.PendingUploadTimeout;
 import io.github.yoonki1207.floflow.api.service.RejectedOriginalCleanup;
+import io.github.yoonki1207.floflow.common.TranscodeQueues;
+import io.github.yoonki1207.floflow.common.TranscodeRequest;
 import io.github.yoonki1207.floflow.common.UploadQueues;
 import io.github.yoonki1207.floflow.common.UploadValidationRequest;
 import io.github.yoonki1207.floflow.common.UploadValidationResult;
@@ -83,6 +88,9 @@ class ApiApplicationTests {
 
     @Autowired
     UploadRepository uploadRepository;
+
+    @Autowired
+    TranscodeJobRepository transcodeJobRepository;
 
     @Autowired
     PendingUploadTimeout pendingUploadTimeout;
@@ -161,6 +169,23 @@ class ApiApplicationTests {
                     .andExpect(jsonPath("$.status").value("REJECTED"))
                     .andExpect(jsonPath("$.failureReason").value("Not PCM."));
         });
+    }
+
+    @Test
+    void queuesATranscodeRequestWhenAnUploadPasses() throws Exception {
+        String id = upload("sample.wav");
+        UUID uploadId = UUID.fromString(id);
+
+        // Plays the worker passing the file.
+        rabbitTemplate.convertAndSend(UploadQueues.VALIDATION_RESULTS, UploadValidationResult.valid(uploadId));
+
+        // The relay publishes the request, so it turns up in the queue the transcode-worker reads.
+        TranscodeRequest request = awaitTranscodeRequestFor(uploadId);
+        assertThat(request.originalKey()).isEqualTo("originals/" + id + ".wav");
+        assertThat(request.outputPrefix()).isEqualTo("hls/" + id + "/" + request.jobId() + "/");
+        TranscodeJob job = transcodeJobRepository.findById(request.jobId()).orElseThrow();
+        assertThat(job.getUploadId()).isEqualTo(uploadId);
+        assertThat(job.getStatus()).isEqualTo(TranscodeJobStatus.QUEUED);
     }
 
     @Test
@@ -394,6 +419,21 @@ class ApiApplicationTests {
             }
         }
         return fail("No validation request was sent for upload " + id);
+    }
+
+    /** Reads transcode requests until the one for this upload turns up. Other tests pass uploads too. */
+    private TranscodeRequest awaitTranscodeRequestFor(UUID uploadId) {
+        for (int attempt = 0; attempt < 20; attempt++) {
+            TranscodeRequest request = rabbitTemplate.receiveAndConvert(
+                    TranscodeQueues.REQUESTS, 5_000, new ParameterizedTypeReference<>() {});
+            if (request == null) {
+                break;
+            }
+            if (request.uploadId().equals(uploadId)) {
+                return request;
+            }
+        }
+        return fail("No transcode request was sent for upload " + uploadId);
     }
 
 }
