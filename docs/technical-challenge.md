@@ -264,7 +264,7 @@ RabbitMQ는 `basic.return`을 `basic.ack`보다 먼저 보내므로, 반송 정�
 
 고른 방법은 원인을 구분하지 않으므로 세 경로를 모두 복구한다. 같은 요청이 두 번 처리되어도 결과가 같아서 가능하다.
 
-- worker는 같은 파일에 같은 판정을 낸다. ffprobe가 파일과 무관한 이유로 비정상 종료하는 경우는 예외이고, 남은 과제에 적었다.
+- worker는 같은 파일에 같은 판정을 낸다. ffprobe가 파일과 무관한 이유로 강제 종료되면 판정을 내지 않고 재시도한다(아래 남은 과제의 마지막 항목).
 - `UploadService.applyValidationResult`는 판정대로 상태를 덮어쓴다. 같은 판정을 두 번 적용해도 결과가 같다.
 - `UploadService.markValidationFailed`(요청이 DLQ로 간 경우)는 상태가 `PENDING`일 때만 `FAILED`로 바꾼다.
 
@@ -400,4 +400,17 @@ api 테스트는 54개에서 57개가 되었고 모두 통과한다.
 - 재요청은 "검증이 느린 것"과 "메시지가 사라진 것"을 구분하지 못한다. 위의 중복 검사가 그 결과다.
 - api를 여러 대 띄우면 재요청도 중복된다. `PendingUploadTimeout`의 조회에는 잠금이 없어서, 두 인스턴스가 같은 업로드를 읽고 각자 요청을 쓴다.
 - 분석에서 찾은 릴레이의 중복 전송은 고치지 않았다. 릴레이는 수신 확인을 5초(`CONFIRM_TIMEOUT_SECONDS`) 안에 받지 못하면 그 행을 안 보낸 것으로 두고, 1초(`outbox.relay.fixed-delay-ms`) 뒤의 다음 실행에서 다시 보낸다. 밀린 행이 1개이고 브로커가 수신 확인을 계속 미루면, 약 6초마다 같은 메시지를 한 번씩 더 보낸다. 10분이면 약 100번이다. 유실이 아니라 중복이다. 이 상황은 재현하지 않았고 코드에서 읽어 낸 것이다.
-- worker의 `AudioProbe.probe`는 ffprobe의 종료 코드가 0이 아니면 이유와 관계없이 "읽을 수 없는 파일"로 보고, 판정은 `REJECTED`(`The file could not be read as audio.`)가 된다. ffprobe가 파일과 무관한 이유로 죽어도(예: 운영체제가 프로세스를 강제 종료) 같은 판정이 나온다. `UploadService.applyValidationResult`는 현재 상태를 보지 않고 판정을 덮어쓰므로, 재요청으로 같은 업로드를 다시 검사하다가 이 일이 생기면 이미 `READY`인 업로드가 `REJECTED`로 바뀐다. `AudioProbe`의 이 동작은 재요청 이전부터 있었고, 첫 검사에서 생기면 정상 파일이 바로 `REJECTED`가 된다. PR 리뷰에서 나온 지적이고, 재현하지 않았다.
+- worker의 `AudioProbe.probe`는 ffprobe의 종료 코드가 0이 아니면 이유와 관계없이 "읽을 수 없는 파일"로 보고, 판정은 `REJECTED`(`The file could not be read as audio.`)가 된다. ffprobe가 파일과 무관한 이유로 죽어도(예: 운영체제가 프로세스를 강제 종료) 같은 판정이 나온다. `UploadService.applyValidationResult`는 현재 상태를 보지 않고 판정을 덮어쓰므로, 재요청으로 같은 업로드를 다시 검사하다가 이 일이 생기면 이미 `READY`인 업로드가 `REJECTED`로 바뀐다. `AudioProbe`의 이 동작은 재요청 이전부터 있었고, 첫 검사에서 생기면 정상 파일이 바로 `REJECTED`가 된다. PR 리뷰에서 나온 지적이다.
+  → 해결했다. 두 경우는 종료 코드로 구분된다. ffprobe가 파일을 읽고 이해하지 못하면 1로 끝난다(텍스트 파일, `RIFF`+4바이트+`WAVE` 뒤가 쓰레기인 파일, `fLaC` 뒤가 쓰레기인 파일 모두 1). 시그널로 강제 종료되면 Java의 `Process.exitValue()`가 128 + 시그널 번호를 돌려준다(SIGKILL 137, SIGSEGV 139, SIGTERM 143). 그래서 `AudioProbe.probe`는 1이면 지금처럼 `Optional.empty()`(→ `REJECTED`)를 돌려주고, 그 밖의 0이 아닌 값이면 `IllegalStateException("ffprobe stopped with exit code 137 before it judged the file")`을 던진다. 예외는 기존 재시도 경로를 탄다: worker 리스너가 1, 2, 4, 8, 16초 간격으로 다시 검사하고, 끝내 실패하면 요청이 `upload.validation.requests.dlq`로 가고, api가 업로드를 `FAILED`로 바꾼다. `FAILED`로 바꾸는 `markValidationFailed`는 상태가 `PENDING`일 때만 바꾸므로, 이미 `READY`인 업로드는 그대로 남는다.
+  재현(2026-12-05): 임시 컨테이너에 api와 worker를 띄우고, worker의 `PATH` 맨 앞에 가짜 `ffprobe`를 두었다. 가짜는 처음 N번은 `kill -KILL $$`로 스스로 죽고, 그 뒤로는 진짜 ffprobe를 실행한다. 시간은 업로드부터 상태가 `PENDING`에서 바뀔 때까지다.
+
+  | 경우 | 고치기 전 | 고친 뒤 |
+  |---|---|---|
+  | 정상 3초 WAV, ffprobe 1번 강제 종료 | 1.3초에 `REJECTED`(`The file could not be read as audio.`), ffprobe 호출 1번 | 2.5초에 `READY`, ffprobe 호출 2번 |
+  | 정상 3초 WAV, ffprobe 매번 강제 종료 | 1.2초에 `REJECTED`, 호출 1번 | 32.8초에 `FAILED`(`The server could not finish checking the file.`), 호출 6번. worker 로그: `Retries exhausted for message` |
+  | 헤더만 맞는 손상 WAV, 강제 종료 없음 | 0.6초에 `REJECTED`, 호출 1번 | 0.6초에 `REJECTED`, 호출 1번 |
+
+  남은 점: 종료 코드 1은 잘못된 옵션이나 없는 파일 같은 ffprobe 자신의 오류에도 나온다. 명령은 코드에 고정되어 있고 파일은 검사 직전에 내려받으므로 실제 입력으로는 생기지 않아, 따로 처리하지 않았다. 재시도마다 원본을 S3에서 다시 내려받는다(최대 6번).
+  종료 코드만으로 가려낼 수 없는 경우가 두 가지 남는다. PR #20 리뷰에서 나온 지적이고, 둘 다 재현하지 않았다.
+  - ffprobe 안에서 메모리 할당이 실패하면 ffprobe가 스스로 오류를 내고 1로 끝난다. ffprobe는 오류가 나면 종류와 관계없이 1을 돌려주기 때문이다. 운영체제가 프로세스를 죽이기 전에 할당이 먼저 실패하면, 정상 파일이 여전히 `REJECTED`가 된다. macOS는 `ulimit -v`로 메모리 상한을 걸 수 없어 확인하지 못했다.
+  - 반대로 파일 때문에 ffprobe가 충돌하면(SIGSEGV 139, SIGABRT 134) 파일 문제인데도 판정 없이 재시도한다. 같은 파일로 6번 충돌한 뒤 약 31초 만에 `FAILED`가 되고, 사용자에게는 서버 문제로 보인다. 이런 파일은 ffprobe의 버그를 건드리는 파일이고, 이 프로젝트에서 찾은 것은 없다.
