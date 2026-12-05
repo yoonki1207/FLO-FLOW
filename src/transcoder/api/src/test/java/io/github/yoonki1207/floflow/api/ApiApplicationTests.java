@@ -243,6 +243,31 @@ class ApiApplicationTests {
     }
 
     @Test
+    void asksTheWorkerAgainAboutAnUploadStillPendingAfterItsLastRequest() {
+        // Saved straight to the database, so no request was ever sent for these. That plays an
+        // upload whose request or verdict was lost, and only there can it be made minutes old.
+        Instant elevenMinutesAgo = Instant.now().minus(Duration.ofMinutes(11));
+        Upload waiting = uploadRepository.save(new Upload(UUID.randomUUID(), "waiting.wav", AudioFormat.WAV, 10, elevenMinutesAgo));
+        Upload recent = uploadRepository.save(new Upload(UUID.randomUUID(), "recent.wav", AudioFormat.WAV, 10, Instant.now()));
+        Upload decided = new Upload(UUID.randomUUID(), "decided.wav", AudioFormat.WAV, 10, elevenMinutesAgo);
+        decided.markReady();
+        uploadRepository.save(decided);
+
+        // The timer may run this too, at any moment; the outcome is the same either way.
+        pendingUploadTimeout.requestValidationAgain();
+
+        // The relay publishes the new request, so it turns up in the queue the worker reads.
+        UploadValidationRequest request = awaitRequestFor(waiting.getId());
+        assertThat(request.objectKey()).isEqualTo("originals/" + waiting.getId() + ".wav");
+        Upload waitingNow = uploadRepository.findById(waiting.getId()).orElseThrow();
+        assertThat(waitingNow.getStatus()).isEqualTo(UploadStatus.PENDING);
+        assertThat(waitingNow.getValidationRequestedAt()).isAfter(elevenMinutesAgo.plus(Duration.ofMinutes(10)));
+        assertThat(outboxMessageRepository.findAll()).noneMatch(message ->
+                message.getPayload().contains(recent.getId().toString())
+                        || message.getPayload().contains(decided.getId().toString()));
+    }
+
+    @Test
     void deletesOnlyOriginalsOfRejectedUploadsPastTheirRetention() {
         Instant overAYearAgo = Instant.now().minus(Duration.ofDays(366));
         Upload expired = storedUpload(overAYearAgo, upload -> upload.reject("Not PCM."));

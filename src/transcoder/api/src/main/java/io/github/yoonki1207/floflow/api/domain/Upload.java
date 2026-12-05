@@ -32,6 +32,9 @@ public class Upload {
 
     private Instant createdAt;
 
+    /** When the api last asked the worker to check this upload. */
+    private Instant validationRequestedAt;
+
     /** When the original file was deleted from storage, or null while it is still stored. */
     private Instant originalDeletedAt;
 
@@ -39,7 +42,10 @@ public class Upload {
     protected Upload() {
     }
 
-    /** A new upload starts as {@link UploadStatus#PENDING}. */
+    /**
+     * A new upload starts as {@link UploadStatus#PENDING}. Its first validation request is
+     * written in the same transaction as the upload, so it counts as requested when created.
+     */
     public Upload(UUID id, String originalFilename, AudioFormat format, long sizeBytes, Instant createdAt) {
         this.id = id;
         this.originalFilename = originalFilename;
@@ -47,6 +53,7 @@ public class Upload {
         this.sizeBytes = sizeBytes;
         this.status = UploadStatus.PENDING;
         this.createdAt = createdAt;
+        this.validationRequestedAt = createdAt;
     }
 
     /** The worker's check passed. */
@@ -93,6 +100,10 @@ public class Upload {
 
     public Instant getCreatedAt() {
         return createdAt;
+    }
+
+    public Instant getValidationRequestedAt() {
+        return validationRequestedAt;
     }
 
     public Instant getOriginalDeletedAt() {

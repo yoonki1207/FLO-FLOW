@@ -34,6 +34,21 @@ public interface UploadRepository extends JpaRepository<Upload, UUID> {
     int failPendingCreatedBefore(Instant cutoff, String reason);
 
     /**
+     * The uploads with the given status whose validation was last requested before the cutoff.
+     * Spring Data writes the query from the method name.
+     */
+    List<Upload> findByStatusAndValidationRequestedAtBefore(UploadStatus status, Instant cutoff);
+
+    /**
+     * Records that an upload's validation was requested again. Only that column changes, so a
+     * verdict recorded in the meantime is not overwritten with the older PENDING status.
+     */
+    @Transactional
+    @Modifying
+    @Query("update Upload u set u.validationRequestedAt = :requestedAt where u.id = :id")
+    int markValidationRequested(UUID id, Instant requestedAt);
+
+    /**
      * Up to 100 uploads with the given status, created before the cutoff, whose original is still
      * stored. Oldest first. Spring Data writes the query from the method name.
      */

@@ -62,10 +62,14 @@ outbox:
 
 upload:
   pending:
-    # An upload still PENDING this long after it was created is marked FAILED. Keep it well
-    # above the slowest normal check, or a broker outage turns good uploads into FAILED ones.
-    deadline: 10m
-    # How long the check waits after one run before it looks for overdue uploads again.
+    # An upload still PENDING this long after its validation was last requested gets a new
+    # request, in case the request or its verdict was lost. Keep it well above the slowest normal
+    # check, or the worker checks slow uploads twice.
+    request-again-after: 10m
+    # An upload still PENDING this long after it was created is marked FAILED. With the value
+    # above, that is after the first request and two more, 10 and 20 minutes in.
+    deadline: 30m
+    # How long the check waits after one run before it looks at PENDING uploads again.
     check-delay-ms: 60000
   rejected:
     # How long the original of a REJECTED upload stays in storage, counted from the upload. The
