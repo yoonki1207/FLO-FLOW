@@ -1,6 +1,6 @@
 # transcoder
 
-오디오 파일을 받아 큐를 거쳐 FFmpeg로 변환하고 S3에 저장하는 파이프라인. 지금은 업로드와 검증까지 구현했다.
+오디오 파일을 받아 큐를 거쳐 FFmpeg로 변환하고 S3에 저장하는 파이프라인. 지금은 업로드, 검증, HLS 변환과 저장까지 구현했다. 변환 결과를 api가 기록하는 부분은 아직 없다.
 
 Java 21, Spring Boot 4.2, RabbitMQ 4, MySQL 8.4, MinIO(S3), FFmpeg
 
@@ -11,11 +11,13 @@ client → api → S3        원본 저장
              → MySQL     업로드 행, outbox
              → RabbitMQ  검증 요청 → worker (S3에서 읽어 ffprobe로 검사)
 api ← RabbitMQ ← worker  검증 결과
+api → RabbitMQ  변환 요청 (통과한 업로드) → transcode-worker (S3에서 읽어 HLS로 변환해 S3에 저장)
+      RabbitMQ ← transcode-worker  변환 결과 (api가 아직 읽지 않는다)
 ```
 
 - `api` (8080): HTTP API. MySQL은 api만 읽고 쓴다.
 - `worker` (8081): 큐에서 받은 파일을 FFmpeg 도구로 처리한다. DB에 접근하지 않는다.
-- `transcode-worker`: 원본을 FFmpeg로 AAC(64/128/256kbps) HLS로 변환한다. 지금은 변환 기능만 있고 파이프라인에는 아직 연결되지 않았다.
+- `transcode-worker` (8082): 큐에서 받은 변환 요청대로 원본을 FFmpeg로 AAC(64/128/256kbps) HLS로 변환해 S3에 저장한다. DB에 접근하지 않는다.
 - `common`: 큐 이름과 메시지 타입.
 
 ## 구현 상태
@@ -24,8 +26,8 @@ api ← RabbitMQ ← worker  검증 결과
 - [x] worker 검증 (ffprobe)
 - [x] 장애 대응 (outbox, DLQ, PENDING 재요청과 마감 시간)
 - [x] 정리 작업 (거부된 원본, 주인 없는 원본, 보낸 outbox 행)
-- [ ] AAC 변환 (여러 비트레이트)
-- [ ] HLS 세그먼트
+- [x] AAC 변환 (64/128/256kbps)과 HLS 세그먼트, S3 저장 (transcode-worker)
+- [ ] 변환 결과 기록과 조회 (api)
 
 ## 실행
 
@@ -37,6 +39,7 @@ api ← RabbitMQ ← worker  검증 결과
 docker compose up -d --wait
 ./gradlew :api:bootRun      # 터미널 1
 ./gradlew :worker:bootRun   # 터미널 2
+./gradlew :transcode-worker:bootRun   # 터미널 3
 ```
 
 업로드와 조회:
