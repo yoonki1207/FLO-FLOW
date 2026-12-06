@@ -34,6 +34,23 @@ public interface UploadRepository extends JpaRepository<Upload, UUID> {
     int failPendingCreatedBefore(Instant cutoff, String reason);
 
     /**
+     * Marks one upload FAILED if it is still PENDING, in one UPDATE statement. The status check
+     * is part of that statement, so a verdict recorded in the meantime is left alone.
+     *
+     * @return 1 if the upload changed, 0 if it does not exist or is no longer PENDING
+     */
+    @Transactional
+    @Modifying
+    @Query("""
+            update Upload u
+            set u.status = io.github.yoonki1207.floflow.api.domain.UploadStatus.FAILED,
+                u.failureReason = :reason
+            where u.id = :id
+              and u.status = io.github.yoonki1207.floflow.api.domain.UploadStatus.PENDING
+            """)
+    int failIfPending(UUID id, String reason);
+
+    /**
      * The uploads with the given status whose validation was last requested before the cutoff.
      * Spring Data writes the query from the method name.
      */

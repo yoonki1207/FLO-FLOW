@@ -237,6 +237,36 @@ class UploadServiceTests {
     }
 
     @Test
+    void aPassingVerdictReplacesRejectedAndStartsTranscoding() {
+        // For example, ffprobe ran out of memory on the first check of a good file, and a second
+        // check of the same upload passed.
+        Upload upload = upload("a.wav", AudioFormat.WAV);
+        upload.reject("The file could not be read as audio.");
+        when(uploadRepository.findById(upload.getId())).thenReturn(Optional.of(upload));
+
+        service.applyValidationResult(UploadValidationResult.valid(upload.getId()));
+
+        assertThat(upload.getStatus()).isEqualTo(UploadStatus.READY);
+        assertThat(upload.getFailureReason()).isNull();
+        verify(transcodeJobService).start(upload);
+    }
+
+    @Test
+    void ignoresARejectionThatArrivesAfterTheUploadPassed() {
+        // The same case in the other order: the first check passed, and the second check failed.
+        Upload upload = upload("a.wav", AudioFormat.WAV);
+        upload.markReady();
+        when(uploadRepository.findById(upload.getId())).thenReturn(Optional.of(upload));
+
+        service.applyValidationResult(UploadValidationResult.invalid(upload.getId(), "The file could not be read as audio."));
+
+        assertThat(upload.getStatus()).isEqualTo(UploadStatus.READY);
+        assertThat(upload.getFailureReason()).isNull();
+        verify(uploadRepository, never()).save(any(Upload.class));
+        verify(transcodeJobService, never()).start(any());
+    }
+
+    @Test
     void ignoresAVerdictForAnUnknownUpload() {
         UUID unknown = UUID.randomUUID();
         when(uploadRepository.findById(unknown)).thenReturn(Optional.empty());
@@ -249,35 +279,13 @@ class UploadServiceTests {
 
     @Test
     void marksAPendingUploadFailedWhenTheWorkerGivesUp() {
-        Upload upload = upload("a.wav", AudioFormat.WAV);
-        when(uploadRepository.findById(upload.getId())).thenReturn(Optional.of(upload));
+        // Which uploads change is decided by the UPDATE statement; ApiApplicationTests runs it
+        // against MySQL.
+        UUID id = UUID.randomUUID();
 
-        service.markValidationFailed(upload.getId());
+        service.markValidationFailed(id);
 
-        assertThat(upload.getStatus()).isEqualTo(UploadStatus.FAILED);
-        assertThat(upload.getFailureReason()).isEqualTo(UploadService.VALIDATION_FAILED_REASON);
-        verify(uploadRepository).save(upload);
-    }
-
-    @Test
-    void keepsAVerdictThatAlreadyArrived() {
-        Upload upload = upload("a.wav", AudioFormat.WAV);
-        upload.markReady();
-        when(uploadRepository.findById(upload.getId())).thenReturn(Optional.of(upload));
-
-        service.markValidationFailed(upload.getId());
-
-        assertThat(upload.getStatus()).isEqualTo(UploadStatus.READY);
-        verify(uploadRepository, never()).save(any(Upload.class));
-    }
-
-    @Test
-    void ignoresAFailedCheckForAnUnknownUpload() {
-        UUID unknown = UUID.randomUUID();
-        when(uploadRepository.findById(unknown)).thenReturn(Optional.empty());
-
-        service.markValidationFailed(unknown);
-
+        verify(uploadRepository).failIfPending(id, UploadService.VALIDATION_FAILED_REASON);
         verify(uploadRepository, never()).save(any(Upload.class));
     }
 
