@@ -26,6 +26,9 @@ public class TranscodeJob {
 
     private Instant createdAt;
 
+    /** Where the master playlist is stored, or null until the job is SUCCEEDED. */
+    private String masterPlaylistKey;
+
     /** JPA needs a no-argument constructor to build objects from rows. */
     protected TranscodeJob() {
     }
@@ -36,6 +39,17 @@ public class TranscodeJob {
         this.uploadId = uploadId;
         this.status = TranscodeJobStatus.QUEUED;
         this.createdAt = createdAt;
+    }
+
+    /** The transcode-worker stored every file; the master playlist is at the given key. */
+    public void succeed(String masterPlaylistKey) {
+        this.status = TranscodeJobStatus.SUCCEEDED;
+        this.masterPlaylistKey = masterPlaylistKey;
+    }
+
+    /** The transcode-worker gave up on this job. */
+    public void fail() {
+        this.status = TranscodeJobStatus.FAILED;
     }
 
     public UUID getId() {
@@ -52,6 +66,10 @@ public class TranscodeJob {
 
     public Instant getCreatedAt() {
         return createdAt;
+    }
+
+    public String getMasterPlaylistKey() {
+        return masterPlaylistKey;
     }
 
 }

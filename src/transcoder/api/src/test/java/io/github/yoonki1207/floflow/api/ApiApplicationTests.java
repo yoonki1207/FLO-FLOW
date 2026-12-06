@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
 import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.contains;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -29,12 +30,14 @@ import io.github.yoonki1207.floflow.api.service.PendingUploadTimeout;
 import io.github.yoonki1207.floflow.api.service.RejectedOriginalCleanup;
 import io.github.yoonki1207.floflow.common.TranscodeQueues;
 import io.github.yoonki1207.floflow.common.TranscodeRequest;
+import io.github.yoonki1207.floflow.common.TranscodeResult;
 import io.github.yoonki1207.floflow.common.UploadQueues;
 import io.github.yoonki1207.floflow.common.UploadValidationRequest;
 import io.github.yoonki1207.floflow.common.UploadValidationResult;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
@@ -186,6 +189,47 @@ class ApiApplicationTests {
         TranscodeJob job = transcodeJobRepository.findById(request.jobId()).orElseThrow();
         assertThat(job.getUploadId()).isEqualTo(uploadId);
         assertThat(job.getStatus()).isEqualTo(TranscodeJobStatus.QUEUED);
+    }
+
+    @Test
+    void showsAFinishedTranscodeInTheUpload() throws Exception {
+        String id = upload("sample.wav");
+        TranscodeRequest request = passAndAwaitTranscodeRequest(id);
+        mockMvc.perform(get("/api/v1/uploads/" + id))
+                .andExpect(jsonPath("$.transcode.id").value(request.jobId().toString()))
+                .andExpect(jsonPath("$.transcode.status").value("QUEUED"));
+
+        // Plays the transcode-worker reporting that every file is stored.
+        String masterPlaylistKey = request.outputPrefix() + "master.m3u8";
+        rabbitTemplate.convertAndSend(TranscodeQueues.RESULTS, new TranscodeResult(request.jobId(), masterPlaylistKey));
+
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                mockMvc.perform(get("/api/v1/uploads/" + id))
+                        .andExpect(jsonPath("$.transcode.status").value("SUCCEEDED"))
+                        .andExpect(jsonPath("$.transcode.masterPlaylistKey").value(masterPlaylistKey)));
+        // The list reads the jobs of all uploads in one query, and shows the same.
+        mockMvc.perform(get("/api/v1/uploads"))
+                .andExpect(jsonPath("$[?(@.id == '%s')].transcode.status", id).value(contains("SUCCEEDED")));
+    }
+
+    @Test
+    void marksATranscodeJobFailedWhenItsRequestIsDeadLettered() throws Exception {
+        String id = upload("sample.wav");
+        TranscodeRequest request = passAndAwaitTranscodeRequest(id);
+
+        // Plays RabbitMQ moving a request the transcode-worker gave up on into the dead-letter queue.
+        rabbitTemplate.convertAndSend(TranscodeQueues.REQUESTS_DLQ, request);
+
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                mockMvc.perform(get("/api/v1/uploads/" + id))
+                        .andExpect(jsonPath("$.transcode.status").value("FAILED"))
+                        .andExpect(jsonPath("$.transcode.masterPlaylistKey").isEmpty()));
+    }
+
+    @Test
+    void findsNoTranscodeJobsForNoUploads() {
+        // The list asks this when there are no uploads yet.
+        assertThat(transcodeJobRepository.findByUploadIdIn(List.of())).isEmpty();
     }
 
     @Test
@@ -419,6 +463,13 @@ class ApiApplicationTests {
             }
         }
         return fail("No validation request was sent for upload " + id);
+    }
+
+    /** Plays the worker passing the upload, and returns the transcode request the api then sends. */
+    private TranscodeRequest passAndAwaitTranscodeRequest(String id) {
+        UUID uploadId = UUID.fromString(id);
+        rabbitTemplate.convertAndSend(UploadQueues.VALIDATION_RESULTS, UploadValidationResult.valid(uploadId));
+        return awaitTranscodeRequestFor(uploadId);
     }
 
     /** Reads transcode requests until the one for this upload turns up. Other tests pass uploads too. */

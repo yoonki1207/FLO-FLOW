@@ -17,10 +17,10 @@ public class RabbitConfig {
     // match the worker's exactly: RabbitMQ refuses a queue that is declared twice with different
     // settings, and it cannot change the settings of a queue that already exists.
     //
-    // The api declares the transcode queues as well, although only the transcode-worker reads
-    // them. The outbox relay publishes with mandatory set, so a request sent before any app had
-    // created the queue would come back and stay unsent. The transcode-worker must declare them
-    // with the same settings.
+    // The transcode-worker declares the same four transcode queues, with the same settings. The
+    // api needs the request queue even before the transcode-worker first starts: the outbox relay
+    // publishes with mandatory set, so a request sent before the queue existed would come back
+    // and stay unsent.
 
     @Bean
     Queue validationRequestsQueue() {
@@ -50,6 +50,16 @@ public class RabbitConfig {
     @Bean
     Queue transcodeRequestsDeadLetterQueue() {
         return QueueBuilder.durable(TranscodeQueues.REQUESTS_DLQ).build();
+    }
+
+    @Bean
+    Queue transcodeResultsQueue() {
+        return withDeadLetterQueue(TranscodeQueues.RESULTS, TranscodeQueues.RESULTS_DLQ);
+    }
+
+    @Bean
+    Queue transcodeResultsDeadLetterQueue() {
+        return QueueBuilder.durable(TranscodeQueues.RESULTS_DLQ).build();
     }
 
     /** Sends and reads message bodies as JSON instead of Java's own binary format. */

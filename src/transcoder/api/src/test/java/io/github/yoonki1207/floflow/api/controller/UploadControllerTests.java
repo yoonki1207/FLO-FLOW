@@ -8,7 +8,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import io.github.yoonki1207.floflow.api.domain.TranscodeJobStatus;
 import io.github.yoonki1207.floflow.api.domain.UploadStatus;
+import io.github.yoonki1207.floflow.api.dto.TranscodeJobResponse;
 import io.github.yoonki1207.floflow.api.dto.UploadResponse;
 import io.github.yoonki1207.floflow.api.service.UploadService;
 import java.nio.charset.StandardCharsets;
@@ -83,12 +85,29 @@ class UploadControllerTests {
     void returnsOneUploadWithItsStatus() throws Exception {
         UUID id = UUID.randomUUID();
         when(uploadService.get(id)).thenReturn(
-                new UploadResponse(id, "bad.wav", 10, UploadStatus.REJECTED, "Not PCM.", CREATED_AT));
+                new UploadResponse(id, "bad.wav", 10, UploadStatus.REJECTED, "Not PCM.", CREATED_AT, null));
 
         mockMvc.perform(get("/api/v1/uploads/" + id))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("REJECTED"))
-                .andExpect(jsonPath("$.failureReason").value("Not PCM."));
+                .andExpect(jsonPath("$.failureReason").value("Not PCM."))
+                .andExpect(jsonPath("$.transcode").isEmpty());
+    }
+
+    @Test
+    void returnsOneUploadWithItsTranscodeJob() throws Exception {
+        UUID id = UUID.randomUUID();
+        UUID jobId = UUID.randomUUID();
+        String masterPlaylistKey = "hls/" + id + "/" + jobId + "/master.m3u8";
+        when(uploadService.get(id)).thenReturn(new UploadResponse(id, "good.wav", 10, UploadStatus.READY, null, CREATED_AT,
+                new TranscodeJobResponse(jobId, TranscodeJobStatus.SUCCEEDED, masterPlaylistKey)));
+
+        mockMvc.perform(get("/api/v1/uploads/" + id))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("READY"))
+                .andExpect(jsonPath("$.transcode.id").value(jobId.toString()))
+                .andExpect(jsonPath("$.transcode.status").value("SUCCEEDED"))
+                .andExpect(jsonPath("$.transcode.masterPlaylistKey").value(masterPlaylistKey));
     }
 
     @Test
@@ -103,7 +122,7 @@ class UploadControllerTests {
     }
 
     private static UploadResponse pending(UUID id, String filename, long size) {
-        return new UploadResponse(id, filename, size, UploadStatus.PENDING, null, CREATED_AT);
+        return new UploadResponse(id, filename, size, UploadStatus.PENDING, null, CREATED_AT, null);
     }
 
     private static MockMultipartFile file(String filename) {

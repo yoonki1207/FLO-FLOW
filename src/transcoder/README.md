@@ -1,6 +1,6 @@
 # transcoder
 
-오디오 파일을 받아 큐를 거쳐 FFmpeg로 변환하고 S3에 저장하는 파이프라인. 지금은 업로드, 검증, HLS 변환과 저장까지 구현했다. 변환 결과를 api가 기록하는 부분은 아직 없다.
+오디오 파일을 받아 큐를 거쳐 FFmpeg로 변환하고 S3에 저장하는 파이프라인. 업로드, 검증, HLS 변환과 저장, 변환 결과 기록과 조회까지 구현했다.
 
 Java 21, Spring Boot 4.2, RabbitMQ 4, MySQL 8.4, MinIO(S3), FFmpeg
 
@@ -12,7 +12,7 @@ client → api → S3        원본 저장
              → RabbitMQ  검증 요청 → worker (S3에서 읽어 ffprobe로 검사)
 api ← RabbitMQ ← worker  검증 결과
 api → RabbitMQ  변환 요청 (통과한 업로드) → transcode-worker (S3에서 읽어 HLS로 변환해 S3에 저장)
-      RabbitMQ ← transcode-worker  변환 결과 (api가 아직 읽지 않는다)
+api ← RabbitMQ ← transcode-worker  변환 결과 (실패는 DLQ로)
 ```
 
 - `api` (8080): HTTP API. MySQL은 api만 읽고 쓴다.
@@ -27,7 +27,7 @@ api → RabbitMQ  변환 요청 (통과한 업로드) → transcode-worker (S3�
 - [x] 장애 대응 (outbox, DLQ, PENDING 재요청과 마감 시간)
 - [x] 정리 작업 (거부된 원본, 주인 없는 원본, 보낸 outbox 행)
 - [x] AAC 변환 (64/128/256kbps)과 HLS 세그먼트, S3 저장 (transcode-worker)
-- [ ] 변환 결과 기록과 조회 (api)
+- [x] 변환 결과 기록과 조회 (api)
 
 ## 실행
 
@@ -52,6 +52,8 @@ curl localhost:8080/api/v1/uploads/<id>
 ```
 
 상태: `PENDING` → `READY`(통과) / `REJECTED`(파일 문제) / `FAILED`(시스템 문제)
+
+변환 상태(`transcode.status`, `READY`가 된 업로드부터): `QUEUED` → `SUCCEEDED`(`transcode.masterPlaylistKey`에 master 플레이리스트 위치) / `FAILED`
 
 관리 화면: RabbitMQ `localhost:15672`, MinIO `localhost:9001`. 계정은 `env.example`에 있다.
 

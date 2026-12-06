@@ -14,7 +14,7 @@ public final class TranscodeQueues {
 
     /**
      * Requests the transcode-worker gave up on after its retries. RabbitMQ moves them here instead
-     * of dropping them.
+     * of dropping them, and the api marks their jobs FAILED.
      */
     public static final String REQUESTS_DLQ = REQUESTS + ".dlq";
 

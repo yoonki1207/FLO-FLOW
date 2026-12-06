@@ -13,8 +13,11 @@ import static org.mockito.Mockito.when;
 
 import io.github.yoonki1207.floflow.api.config.S3Properties;
 import io.github.yoonki1207.floflow.api.domain.AudioFormat;
+import io.github.yoonki1207.floflow.api.domain.TranscodeJob;
+import io.github.yoonki1207.floflow.api.domain.TranscodeJobStatus;
 import io.github.yoonki1207.floflow.api.domain.Upload;
 import io.github.yoonki1207.floflow.api.domain.UploadStatus;
+import io.github.yoonki1207.floflow.api.dto.TranscodeJobResponse;
 import io.github.yoonki1207.floflow.api.dto.UploadResponse;
 import io.github.yoonki1207.floflow.api.repository.UploadRepository;
 import io.github.yoonki1207.floflow.common.UploadQueues;
@@ -23,6 +26,7 @@ import io.github.yoonki1207.floflow.common.UploadValidationResult;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -139,11 +143,42 @@ class UploadServiceTests {
     }
 
     @Test
+    void listsEachUploadWithItsNewestTranscodeJob() {
+        Upload transcoded = upload("b.flac", AudioFormat.FLAC);
+        Upload waiting = upload("a.wav", AudioFormat.WAV);
+        TranscodeJob job = new TranscodeJob(UUID.randomUUID(), transcoded.getId(), Instant.now());
+        job.succeed("hls/u/j/master.m3u8");
+        when(uploadRepository.findAllByOrderByCreatedAtDesc()).thenReturn(List.of(transcoded, waiting));
+        when(transcodeJobService.latestJobs(List.of(transcoded.getId(), waiting.getId())))
+                .thenReturn(Map.of(transcoded.getId(), job));
+
+        List<UploadResponse> uploads = service.list();
+
+        assertThat(uploads.get(0).transcode())
+                .isEqualTo(new TranscodeJobResponse(job.getId(), TranscodeJobStatus.SUCCEEDED, "hls/u/j/master.m3u8"));
+        assertThat(uploads.get(1).transcode()).isNull();
+    }
+
+    @Test
     void getsOneUpload() {
         Upload upload = upload("a.wav", AudioFormat.WAV);
         when(uploadRepository.findById(upload.getId())).thenReturn(Optional.of(upload));
 
-        assertThat(service.get(upload.getId()).filename()).isEqualTo("a.wav");
+        UploadResponse response = service.get(upload.getId());
+
+        assertThat(response.filename()).isEqualTo("a.wav");
+        assertThat(response.transcode()).isNull();
+    }
+
+    @Test
+    void getsOneUploadWithItsNewestTranscodeJob() {
+        Upload upload = upload("a.wav", AudioFormat.WAV);
+        TranscodeJob job = new TranscodeJob(UUID.randomUUID(), upload.getId(), Instant.now());
+        when(uploadRepository.findById(upload.getId())).thenReturn(Optional.of(upload));
+        when(transcodeJobService.latestJob(upload.getId())).thenReturn(Optional.of(job));
+
+        assertThat(service.get(upload.getId()).transcode())
+                .isEqualTo(new TranscodeJobResponse(job.getId(), TranscodeJobStatus.QUEUED, null));
     }
 
     @Test
