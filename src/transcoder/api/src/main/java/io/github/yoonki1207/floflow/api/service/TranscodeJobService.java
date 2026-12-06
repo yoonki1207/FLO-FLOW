@@ -1,7 +1,6 @@
 package io.github.yoonki1207.floflow.api.service;
 
 import io.github.yoonki1207.floflow.api.domain.TranscodeJob;
-import io.github.yoonki1207.floflow.api.domain.TranscodeJobStatus;
 import io.github.yoonki1207.floflow.api.domain.Upload;
 import io.github.yoonki1207.floflow.api.repository.TranscodeJobRepository;
 import io.github.yoonki1207.floflow.common.TranscodeQueues;
@@ -74,22 +73,17 @@ public class TranscodeJobService {
      * Records that the transcode-worker gave up on a job. Only a QUEUED job changes: if another
      * delivery of the same request already succeeded, its files are stored and the job stays
      * SUCCEEDED.
+     *
+     * <p>The check and the change are one UPDATE statement. Reading the row and saving it back
+     * would write every column, so a result committed in between would be replaced by FAILED and
+     * its master playlist key lost. The dead-letter listener that calls this and the result
+     * listener run on different threads, so that can happen.
      */
     public void markFailed(UUID jobId) {
-        Optional<TranscodeJob> found = transcodeJobRepository.findById(jobId);
-        if (found.isEmpty()) {
-            log.warn("Ignoring a failed request for unknown transcode job {}", jobId);
+        if (transcodeJobRepository.failIfQueued(jobId) == 0) {
+            log.info("Transcode job {} is unknown or no longer QUEUED, so the failed request is ignored", jobId);
             return;
         }
-
-        TranscodeJob job = found.get();
-        if (job.getStatus() != TranscodeJobStatus.QUEUED) {
-            log.info("Transcode job {} already has status {}, so the failed request is ignored", jobId, job.getStatus());
-            return;
-        }
-
-        job.fail();
-        transcodeJobRepository.save(job);
         log.warn("Transcode job {} is FAILED: the transcode-worker gave up after its retries", jobId);
     }
 

@@ -64,17 +64,6 @@ class TranscodeJobServiceTests {
     }
 
     @Test
-    void aResultReplacesFailed() {
-        // For example, one delivery of the request gave up while another one stored every file.
-        TranscodeJob job = storedJob();
-        job.fail();
-
-        service.applyResult(new TranscodeResult(job.getId(), "hls/u/j/master.m3u8"));
-
-        assertThat(job.getStatus()).isEqualTo(TranscodeJobStatus.SUCCEEDED);
-    }
-
-    @Test
     void ignoresAResultForAnUnknownJob() {
         UUID unknown = UUID.randomUUID();
         when(transcodeJobRepository.findById(unknown)).thenReturn(Optional.empty());
@@ -86,32 +75,13 @@ class TranscodeJobServiceTests {
 
     @Test
     void marksAQueuedJobFailed() {
-        TranscodeJob job = storedJob();
+        // Which jobs change is decided by the UPDATE statement; ApiApplicationTests runs it
+        // against MySQL.
+        UUID id = UUID.randomUUID();
 
-        service.markFailed(job.getId());
+        service.markFailed(id);
 
-        verify(transcodeJobRepository).save(job);
-        assertThat(job.getStatus()).isEqualTo(TranscodeJobStatus.FAILED);
-    }
-
-    @Test
-    void keepsASucceededJobWhenAnotherDeliveryGaveUp() {
-        TranscodeJob job = storedJob();
-        job.succeed("hls/u/j/master.m3u8");
-
-        service.markFailed(job.getId());
-
-        verify(transcodeJobRepository, never()).save(any());
-        assertThat(job.getStatus()).isEqualTo(TranscodeJobStatus.SUCCEEDED);
-    }
-
-    @Test
-    void ignoresAFailedRequestForAnUnknownJob() {
-        UUID unknown = UUID.randomUUID();
-        when(transcodeJobRepository.findById(unknown)).thenReturn(Optional.empty());
-
-        service.markFailed(unknown);
-
+        verify(transcodeJobRepository).failIfQueued(id);
         verify(transcodeJobRepository, never()).save(any());
     }
 

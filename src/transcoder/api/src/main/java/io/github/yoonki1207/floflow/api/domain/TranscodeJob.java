@@ -47,11 +47,6 @@ public class TranscodeJob {
         this.masterPlaylistKey = masterPlaylistKey;
     }
 
-    /** The transcode-worker gave up on this job. */
-    public void fail() {
-        this.status = TranscodeJobStatus.FAILED;
-    }
-
     public UUID getId() {
         return id;
     }

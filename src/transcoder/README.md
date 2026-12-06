@@ -53,7 +53,7 @@ curl localhost:8080/api/v1/uploads/<id>
 
 상태: `PENDING` → `READY`(통과) / `REJECTED`(파일 문제) / `FAILED`(시스템 문제)
 
-변환 상태(`transcode.status`, `READY`가 된 업로드부터): `QUEUED` → `SUCCEEDED`(`transcode.masterPlaylistKey`에 master 플레이리스트 위치) / `FAILED`
+변환 상태(`transcode.status`, `READY`가 된 업로드부터): `QUEUED` → `SUCCEEDED`(`transcode.masterPlaylistKey`에 master 플레이리스트 위치) / `FAILED`. `FAILED`도 나중에 `SUCCEEDED`로 바뀔 수 있다. 같은 요청이 두 번 전달되어 한 번은 포기하고 다른 한 번은 파일을 모두 저장한 경우다.
 
 관리 화면: RabbitMQ `localhost:15672`, MinIO `localhost:9001`. 계정은 `env.example`에 있다.
 

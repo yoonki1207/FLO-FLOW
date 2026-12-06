@@ -28,6 +28,7 @@ import io.github.yoonki1207.floflow.api.service.OutboxRelay;
 import io.github.yoonki1207.floflow.api.service.OutboxService;
 import io.github.yoonki1207.floflow.api.service.PendingUploadTimeout;
 import io.github.yoonki1207.floflow.api.service.RejectedOriginalCleanup;
+import io.github.yoonki1207.floflow.api.service.TranscodeJobService;
 import io.github.yoonki1207.floflow.common.TranscodeQueues;
 import io.github.yoonki1207.floflow.common.TranscodeRequest;
 import io.github.yoonki1207.floflow.common.TranscodeResult;
@@ -94,6 +95,9 @@ class ApiApplicationTests {
 
     @Autowired
     TranscodeJobRepository transcodeJobRepository;
+
+    @Autowired
+    TranscodeJobService transcodeJobService;
 
     @Autowired
     PendingUploadTimeout pendingUploadTimeout;
@@ -224,6 +228,34 @@ class ApiApplicationTests {
                 mockMvc.perform(get("/api/v1/uploads/" + id))
                         .andExpect(jsonPath("$.transcode.status").value("FAILED"))
                         .andExpect(jsonPath("$.transcode.masterPlaylistKey").isEmpty()));
+    }
+
+    @Test
+    void failsATranscodeJobOnlyWhileItIsQueued() {
+        // Saved straight to the database, then the listeners' calls are made directly, so the
+        // test knows when they have finished.
+        Upload upload = uploadRepository.save(new Upload(UUID.randomUUID(), "a.wav", AudioFormat.WAV, 10, Instant.now()));
+        TranscodeJob queued = transcodeJobRepository.save(new TranscodeJob(UUID.randomUUID(), upload.getId(), Instant.now()));
+        TranscodeJob succeeded = new TranscodeJob(UUID.randomUUID(), upload.getId(), Instant.now());
+        succeeded.succeed("hls/u/s/master.m3u8");
+        transcodeJobRepository.save(succeeded);
+
+        transcodeJobService.markFailed(queued.getId());
+        transcodeJobService.markFailed(succeeded.getId());
+        transcodeJobService.markFailed(UUID.randomUUID());
+
+        assertThat(transcodeJobRepository.findById(queued.getId()).orElseThrow().getStatus())
+                .isEqualTo(TranscodeJobStatus.FAILED);
+        TranscodeJob succeededNow = transcodeJobRepository.findById(succeeded.getId()).orElseThrow();
+        assertThat(succeededNow.getStatus()).isEqualTo(TranscodeJobStatus.SUCCEEDED);
+        assertThat(succeededNow.getMasterPlaylistKey()).isEqualTo("hls/u/s/master.m3u8");
+
+        // Another delivery of the failed job's request stored every file after all.
+        transcodeJobService.applyResult(new TranscodeResult(queued.getId(), "hls/u/q/master.m3u8"));
+
+        TranscodeJob queuedNow = transcodeJobRepository.findById(queued.getId()).orElseThrow();
+        assertThat(queuedNow.getStatus()).isEqualTo(TranscodeJobStatus.SUCCEEDED);
+        assertThat(queuedNow.getMasterPlaylistKey()).isEqualTo("hls/u/q/master.m3u8");
     }
 
     @Test
