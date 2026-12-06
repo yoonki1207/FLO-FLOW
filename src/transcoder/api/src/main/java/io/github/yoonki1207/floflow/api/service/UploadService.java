@@ -39,14 +39,16 @@ public class UploadService {
     private final String bucket;
     private final UploadRepository uploadRepository;
     private final OutboxService outbox;
+    private final TranscodeJobService transcodeJobService;
     private final TransactionTemplate transaction;
 
     public UploadService(S3Client s3Client, S3Properties s3Properties, UploadRepository uploadRepository,
-            OutboxService outbox, TransactionTemplate transaction) {
+            OutboxService outbox, TranscodeJobService transcodeJobService, TransactionTemplate transaction) {
         this.s3Client = s3Client;
         this.bucket = s3Properties.bucket();
         this.uploadRepository = uploadRepository;
         this.outbox = outbox;
+        this.transcodeJobService = transcodeJobService;
         this.transaction = transaction;
     }
 
@@ -94,21 +96,39 @@ public class UploadService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "No upload has the id " + id + "."));
     }
 
-    /** Records the worker's verdict. Applying the same verdict twice leaves the same result. */
+    /**
+     * Records the worker's verdict. A passing verdict also starts the upload's transcoding when
+     * the upload was PENDING, or FAILED because the verdict came after the deadline. Applying the
+     * same verdict twice leaves the same result and starts no second job.
+     */
     public void applyValidationResult(UploadValidationResult result) {
-        Optional<Upload> found = uploadRepository.findById(result.uploadId());
-        if (found.isEmpty()) {
-            log.warn("Ignoring a verdict for unknown upload {}", result.uploadId());
-            return;
-        }
+        // The status and the transcode request are saved together or not at all. With only the
+        // status saved, the redelivered verdict would find the upload READY, start nothing, and
+        // the upload would never be transcoded.
+        transaction.executeWithoutResult(status -> {
+            Optional<Upload> found = uploadRepository.findById(result.uploadId());
+            if (found.isEmpty()) {
+                log.warn("Ignoring a verdict for unknown upload {}", result.uploadId());
+                return;
+            }
 
-        Upload upload = found.get();
-        if (result.valid()) {
+            Upload upload = found.get();
+            if (!result.valid()) {
+                upload.reject(result.reason());
+                uploadRepository.save(upload);
+                return;
+            }
+
+            // The same passing verdict can arrive more than once, for example when the upload was
+            // checked again. Only the one that moves the upload out of PENDING or FAILED starts a job.
+            boolean startsTranscoding = upload.getStatus() == UploadStatus.PENDING
+                    || upload.getStatus() == UploadStatus.FAILED;
             upload.markReady();
-        } else {
-            upload.reject(result.reason());
-        }
-        uploadRepository.save(upload);
+            uploadRepository.save(upload);
+            if (startsTranscoding) {
+                transcodeJobService.start(upload);
+            }
+        });
     }
 
     /**

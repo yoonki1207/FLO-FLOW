@@ -3,6 +3,7 @@ package io.github.yoonki1207.floflow.api.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -49,10 +50,11 @@ class UploadServiceTests {
     private final S3Client s3Client = mock(S3Client.class);
     private final UploadRepository uploadRepository = mock(UploadRepository.class);
     private final OutboxService outbox = mock(OutboxService.class);
+    private final TranscodeJobService transcodeJobService = mock(TranscodeJobService.class);
     private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
     private final UploadService service = new UploadService(
             s3Client, new S3Properties(null, null, null, null, "test-bucket"), uploadRepository,
-            outbox, new TransactionTemplate(transactionManager));
+            outbox, transcodeJobService, new TransactionTemplate(transactionManager));
 
     @BeforeEach
     void saveReturnsWhatItWasGiven() {
@@ -155,7 +157,7 @@ class UploadServiceTests {
     }
 
     @Test
-    void marksAnUploadReadyWhenTheWorkerAcceptsIt() {
+    void marksAnUploadReadyAndStartsItsTranscodingWhenTheWorkerAcceptsIt() {
         Upload upload = upload("a.wav", AudioFormat.WAV);
         when(uploadRepository.findById(upload.getId())).thenReturn(Optional.of(upload));
 
@@ -164,6 +166,47 @@ class UploadServiceTests {
         assertThat(upload.getStatus()).isEqualTo(UploadStatus.READY);
         assertThat(upload.getFailureReason()).isNull();
         verify(uploadRepository).save(upload);
+        verify(transcodeJobService).start(upload);
+    }
+
+    @Test
+    void savesTheStatusAndTheTranscodeRequestInOneTransaction() {
+        Upload upload = upload("a.wav", AudioFormat.WAV);
+        when(uploadRepository.findById(upload.getId())).thenReturn(Optional.of(upload));
+
+        service.applyValidationResult(UploadValidationResult.valid(upload.getId()));
+
+        InOrder order = inOrder(transactionManager, uploadRepository, transcodeJobService);
+        order.verify(transactionManager).getTransaction(any());
+        order.verify(uploadRepository).save(upload);
+        order.verify(transcodeJobService).start(upload);
+        order.verify(transactionManager).commit(any());
+    }
+
+    @Test
+    void savesNothingWhenTheTranscodeRequestCannotBeSaved() {
+        Upload upload = upload("a.wav", AudioFormat.WAV);
+        when(uploadRepository.findById(upload.getId())).thenReturn(Optional.of(upload));
+        doThrow(new IllegalStateException("database is down")).when(transcodeJobService).start(upload);
+
+        // The exception reaches the listener, which retries the verdict; the READY status is rolled back.
+        assertThatThrownBy(() -> service.applyValidationResult(UploadValidationResult.valid(upload.getId())))
+                .hasMessage("database is down");
+        verify(transactionManager).rollback(any());
+        verify(transactionManager, never()).commit(any());
+    }
+
+    @Test
+    void startsNoSecondJobWhenThePassingVerdictArrivesAgain() {
+        // For example, the upload was checked again because the worker was slow, and both checks passed.
+        Upload upload = upload("a.wav", AudioFormat.WAV);
+        upload.markReady();
+        when(uploadRepository.findById(upload.getId())).thenReturn(Optional.of(upload));
+
+        service.applyValidationResult(UploadValidationResult.valid(upload.getId()));
+
+        assertThat(upload.getStatus()).isEqualTo(UploadStatus.READY);
+        verify(transcodeJobService, never()).start(any());
     }
 
     @Test
@@ -176,10 +219,11 @@ class UploadServiceTests {
         assertThat(upload.getStatus()).isEqualTo(UploadStatus.REJECTED);
         assertThat(upload.getFailureReason()).isEqualTo("Not PCM.");
         verify(uploadRepository).save(upload);
+        verify(transcodeJobService, never()).start(any());
     }
 
     @Test
-    void aVerdictThatArrivesLateReplacesFailed() {
+    void aPassingVerdictThatArrivesLateReplacesFailedAndStartsTranscoding() {
         // For example, the upload passed its deadline while RabbitMQ was down, and the check ran later.
         Upload upload = upload("a.wav", AudioFormat.WAV);
         upload.fail(PendingUploadTimeout.TIMED_OUT_REASON);
@@ -189,6 +233,7 @@ class UploadServiceTests {
 
         assertThat(upload.getStatus()).isEqualTo(UploadStatus.READY);
         assertThat(upload.getFailureReason()).isNull();
+        verify(transcodeJobService).start(upload);
     }
 
     @Test
@@ -199,6 +244,7 @@ class UploadServiceTests {
         service.applyValidationResult(UploadValidationResult.valid(unknown));
 
         verify(uploadRepository, never()).save(any(Upload.class));
+        verify(transcodeJobService, never()).start(any());
     }
 
     @Test
@@ -270,7 +316,7 @@ class UploadServiceTests {
                     assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
                     assertThat(e.getReason()).isEqualTo(reason);
                 });
-        verifyNoInteractions(s3Client, uploadRepository, outbox, transactionManager);
+        verifyNoInteractions(s3Client, uploadRepository, outbox, transcodeJobService, transactionManager);
     }
 
     private static Upload upload(String filename, AudioFormat format) {
