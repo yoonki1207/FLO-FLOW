@@ -29,6 +29,7 @@ import io.github.yoonki1207.floflow.api.service.OutboxService;
 import io.github.yoonki1207.floflow.api.service.PendingUploadTimeout;
 import io.github.yoonki1207.floflow.api.service.RejectedOriginalCleanup;
 import io.github.yoonki1207.floflow.api.service.TranscodeJobService;
+import io.github.yoonki1207.floflow.api.service.UploadService;
 import io.github.yoonki1207.floflow.common.TranscodeQueues;
 import io.github.yoonki1207.floflow.common.TranscodeRequest;
 import io.github.yoonki1207.floflow.common.TranscodeResult;
@@ -98,6 +99,9 @@ class ApiApplicationTests {
 
     @Autowired
     TranscodeJobService transcodeJobService;
+
+    @Autowired
+    UploadService uploadService;
 
     @Autowired
     PendingUploadTimeout pendingUploadTimeout;
@@ -276,6 +280,47 @@ class ApiApplicationTests {
                 mockMvc.perform(get("/api/v1/uploads/" + id))
                         .andExpect(jsonPath("$.status").value("FAILED"))
                         .andExpect(jsonPath("$.failureReason").value("The server could not finish checking the file.")));
+    }
+
+    @Test
+    void leavesAnUploadThatHasAVerdictAloneWhenItsRequestIsDeadLettered() {
+        // Saved straight to the database, then the listener's call is made directly, so the test
+        // knows when it has finished.
+        Upload ready = new Upload(UUID.randomUUID(), "ready.wav", AudioFormat.WAV, 10, Instant.now());
+        ready.markReady();
+        uploadRepository.save(ready);
+        Upload rejected = new Upload(UUID.randomUUID(), "rejected.wav", AudioFormat.WAV, 10, Instant.now());
+        rejected.reject("Not PCM.");
+        uploadRepository.save(rejected);
+
+        uploadService.markValidationFailed(ready.getId());
+        uploadService.markValidationFailed(rejected.getId());
+        uploadService.markValidationFailed(UUID.randomUUID());
+
+        assertThat(uploadRepository.findById(ready.getId()).orElseThrow().getStatus()).isEqualTo(UploadStatus.READY);
+        Upload rejectedNow = uploadRepository.findById(rejected.getId()).orElseThrow();
+        assertThat(rejectedNow.getStatus()).isEqualTo(UploadStatus.REJECTED);
+        assertThat(rejectedNow.getFailureReason()).isEqualTo("Not PCM.");
+    }
+
+    @Test
+    void startsOneTranscodeJobPerUploadWhateverOrderItsVerdictsArriveIn() {
+        // Each upload is checked three times. The verdicts are applied directly, in a fixed order.
+        Upload rejectedFirst = uploadRepository.save(new Upload(UUID.randomUUID(), "a.wav", AudioFormat.WAV, 10, Instant.now()));
+        Upload passedFirst = uploadRepository.save(new Upload(UUID.randomUUID(), "b.wav", AudioFormat.WAV, 10, Instant.now()));
+
+        uploadService.applyValidationResult(UploadValidationResult.invalid(rejectedFirst.getId(), "The file could not be read as audio."));
+        uploadService.applyValidationResult(UploadValidationResult.valid(rejectedFirst.getId()));
+        uploadService.applyValidationResult(UploadValidationResult.invalid(rejectedFirst.getId(), "The file could not be read as audio."));
+
+        uploadService.applyValidationResult(UploadValidationResult.valid(passedFirst.getId()));
+        uploadService.applyValidationResult(UploadValidationResult.invalid(passedFirst.getId(), "The file could not be read as audio."));
+        uploadService.applyValidationResult(UploadValidationResult.valid(passedFirst.getId()));
+
+        for (Upload upload : new Upload[] {rejectedFirst, passedFirst}) {
+            assertThat(uploadRepository.findById(upload.getId()).orElseThrow().getStatus()).isEqualTo(UploadStatus.READY);
+            assertThat(transcodeJobRepository.findAll()).filteredOn(job -> job.getUploadId().equals(upload.getId())).hasSize(1);
+        }
     }
 
     @Test

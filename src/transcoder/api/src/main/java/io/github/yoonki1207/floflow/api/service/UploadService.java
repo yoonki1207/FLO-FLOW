@@ -104,9 +104,15 @@ public class UploadService {
     }
 
     /**
-     * Records the worker's verdict. A passing verdict also starts the upload's transcoding when
-     * the upload was PENDING, or FAILED because the verdict came after the deadline. Applying the
-     * same verdict twice leaves the same result and starts no second job.
+     * Records the worker's verdict. A passing verdict makes the upload READY from any other
+     * status and starts its transcoding. Once READY, the upload keeps that status: a later
+     * verdict, passing or not, changes nothing and starts no second job.
+     *
+     * <p>A pass wins over a rejection because only a rejection can be wrong. A pass means
+     * ffprobe read the file. A rejection can also come from ffprobe failing for reasons that
+     * have nothing to do with the file, such as running out of memory, and the same upload can
+     * be checked more than once. Because READY is never left, an upload becomes READY once, so
+     * its transcoding starts once.
      */
     public void applyValidationResult(UploadValidationResult result) {
         // The status and the transcode request are saved together or not at all. With only the
@@ -120,44 +126,38 @@ public class UploadService {
             }
 
             Upload upload = found.get();
+            if (upload.getStatus() == UploadStatus.READY) {
+                log.info("Upload {} is already READY, so the {} verdict is ignored",
+                        upload.getId(), result.valid() ? "passing" : "rejecting");
+                return;
+            }
+
             if (!result.valid()) {
                 upload.reject(result.reason());
                 uploadRepository.save(upload);
                 return;
             }
 
-            // The same passing verdict can arrive more than once, for example when the upload was
-            // checked again. Only the one that moves the upload out of PENDING or FAILED starts a job.
-            boolean startsTranscoding = upload.getStatus() == UploadStatus.PENDING
-                    || upload.getStatus() == UploadStatus.FAILED;
             upload.markReady();
             uploadRepository.save(upload);
-            if (startsTranscoding) {
-                transcodeJobService.start(upload);
-            }
+            transcodeJobService.start(upload);
         });
     }
 
     /**
      * Records that the worker gave up on an upload's check. Only a PENDING upload changes: if a
-     * verdict already arrived, for example from an earlier delivery of the same request, it is
-     * kept.
+     * verdict already arrived, for example from another request for the same upload, it is kept.
+     *
+     * <p>The check and the change are one UPDATE statement. Reading the row and saving it back
+     * would write every column, so a verdict committed in between would be replaced by FAILED.
+     * The dead-letter listener that calls this and the verdict listener run on different
+     * threads, so that can happen.
      */
     public void markValidationFailed(UUID uploadId) {
-        Optional<Upload> found = uploadRepository.findById(uploadId);
-        if (found.isEmpty()) {
-            log.warn("Ignoring a failed check for unknown upload {}", uploadId);
+        if (uploadRepository.failIfPending(uploadId, VALIDATION_FAILED_REASON) == 0) {
+            log.info("Upload {} is unknown or no longer PENDING, so the failed check is ignored", uploadId);
             return;
         }
-
-        Upload upload = found.get();
-        if (upload.getStatus() != UploadStatus.PENDING) {
-            log.info("Upload {} already has status {}, so the failed check is ignored", uploadId, upload.getStatus());
-            return;
-        }
-
-        upload.fail(VALIDATION_FAILED_REASON);
-        uploadRepository.save(upload);
         log.warn("Upload {} is FAILED: the worker gave up checking it after its retries", uploadId);
     }
 

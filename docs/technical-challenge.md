@@ -3,6 +3,7 @@
 1. [처리 불가 파일이 남는 문제](#처리-불가-파일이-남는-문제): RabbitMQ 장애 때 업로드가 `PENDING`에 멈추던 문제를 Transactional Outbox로 해결
 2. [AI 리뷰가 일어날 수 없는 경우를 버그로 판단한 문제](#ai-리뷰가-일어날-수-없는-경우를-버그로-판단한-문제): 문제를 판단하는 기준을 저장소 규칙으로 정리
 3. [판정이 사라지면 정상 파일이 `FAILED`로 끝나는 문제](#판정이-사라지면-정상-파일이-failed로-끝나는-문제): worker의 판정이 api에 도착하지 못해 정상 파일이 `FAILED`로 굳던 문제를, `PENDING` 업로드의 검증 요청을 outbox에 다시 써서 해결
+4. [판정 순서에 따라 변환이 빠지거나 두 번 시작되는 문제](#판정-순서에-따라-변환이-빠지거나-두-번-시작되는-문제): 같은 업로드의 판정이 여러 개 올 때 변환 요청이 빠지거나 중복되던 문제를, `READY`를 되돌리지 않는 규칙과 조건부 UPDATE로 해결
 
 ---
 
@@ -413,4 +414,164 @@ api 테스트는 54개에서 57개가 되었고 모두 통과한다.
   남은 점: 종료 코드 1은 잘못된 옵션이나 없는 파일 같은 ffprobe 자신의 오류에도 나온다. 명령은 코드에 고정되어 있고 파일은 검사 직전에 내려받으므로 실제 입력으로는 생기지 않아, 따로 처리하지 않았다. 재시도마다 원본을 S3에서 다시 내려받는다(최대 6번).
   종료 코드만으로 가려낼 수 없는 경우가 두 가지 남는다. PR #20 리뷰에서 나온 지적이고, 둘 다 재현하지 않았다.
   - ffprobe 안에서 메모리 할당이 실패하면 ffprobe가 스스로 오류를 내고 1로 끝난다. ffprobe는 오류가 나면 종류와 관계없이 1을 돌려주기 때문이다. 운영체제가 프로세스를 죽이기 전에 할당이 먼저 실패하면, 정상 파일이 여전히 `REJECTED`가 된다. macOS는 `ulimit -v`로 메모리 상한을 걸 수 없어 확인하지 못했다.
+    → 같은 업로드를 다시 검사해 통과 판정이 하나라도 오면 `READY`가 되고 변환이 시작되도록 고쳤다. 이미 `READY`인 업로드는 뒤에 온 거부 판정으로 바뀌지 않는다([판정 순서에 따라 변환이 빠지거나 두 번 시작되는 문제](#판정-순서에-따라-변환이-빠지거나-두-번-시작되는-문제)). 검사가 한 번뿐이면 여전히 `REJECTED`로 끝난다.
   - 반대로 파일 때문에 ffprobe가 충돌하면(SIGSEGV 139, SIGABRT 134) 파일 문제인데도 판정 없이 재시도한다. 같은 파일로 6번 충돌한 뒤 약 31초 만에 `FAILED`가 되고, 사용자에게는 서버 문제로 보인다. 이런 파일은 ffprobe의 버그를 건드리는 파일이고, 이 프로젝트에서 찾은 것은 없다.
+
+---
+
+## 판정 순서에 따라 변환이 빠지거나 두 번 시작되는 문제
+
+한 업로드에 검증 판정이 여러 개 오면, 오는 순서에 따라 변환 요청이 빠지거나 두 번 생기던 문제. 업로드가 한 번 `READY`가 되면 다시 바뀌지 않게 하고, 검사 포기(`FAILED`) 처리를 조건부 UPDATE 한 문장으로 바꿔서 해결했다.
+
+### S — 상황
+
+PR #21에서 `UploadService.applyValidationResult`는 통과 판정을 받으면 한 트랜잭션에 세 가지를 저장한다. 업로드 상태 `READY`, `transcode_jobs` 행, `transcode.requests` 큐로 보낼 outbox 행이다. 변환은 바꾸기 전 상태가 `PENDING` 또는 `FAILED`일 때만 시작했다. 같은 통과 판정이 두 번 와도 작업이 두 번 생기지 않게 하려는 조건이었다.
+
+같은 업로드에 검증 요청이 여러 개 생기는 길은 두 가지다.
+
+- worker가 10분 넘게 밀리면 `PendingUploadTimeout`이 요청을 다시 쓴다.
+- outbox 릴레이는 같은 요청을 두 번 보낼 수 있다.
+
+요청마다 판정이 하나씩 오고, PR #21 리뷰에서 두 가지 문제가 나왔다. 다시 따져 보니 세 번째도 있었다.
+
+**문제 1. 거부 뒤의 통과가 변환을 시작하지 않는다.**
+
+1. 업로드 `u-1`이 밀려서 요청 R1, R2가 나간다.
+2. R1을 검사하던 ffprobe가 메모리 할당에 실패해 종료 코드 1로 끝난다. `AudioProbe`는 1을 "읽을 수 없는 파일"로 보므로 판정은 `REJECTED`(`The file could not be read as audio.`)다. 이 한계는 [위 항목](#판정이-사라지면-정상-파일이-failed로-끝나는-문제)의 남은 과제에 적었고, 재현하지는 못했다.
+3. R2의 판정은 통과다. `Upload.markReady`는 상태를 가리지 않고 `READY`로 바꾸지만, 바꾸기 전 상태가 `REJECTED`라서 변환 조건에 맞지 않는다.
+4. 결과: `READY`인데 `transcode_jobs` 행도 변환 요청도 없다. 이 업로드를 다시 처리하는 경로가 없어서 HLS가 영영 만들어지지 않는다.
+
+**문제 2. 통과 뒤의 거부가 `READY`를 덮는다.** 문제 1과 순서만 반대다. R1이 통과해 작업 J1이 생긴 뒤 R2가 메모리 할당 실패로 거부되면, `applyValidationResult`가 현재 상태를 보지 않고 `REJECTED`로 덮어쓴다. J1은 HLS를 만드는데 업로드는 거부된 것으로 보인다. 덮어쓰기 자체는 PR #21 전부터 있었고, #21이 작업을 붙이면서 서로 모순된 상태가 되었다.
+
+**문제 3. 검사 포기 처리가 `READY`를 `FAILED`로 덮고, 작업이 두 번 생긴다.** worker가 S3 오류로 재시도를 다 쓰면 요청이 `upload.validation.requests.dlq`로 가고, `UploadValidationFailureListener`가 `UploadService.markValidationFailed`를 부른다. 이 메서드는 트랜잭션 없이 `findById`로 행을 읽고, `PENDING`이면 `fail`을 부른 뒤 `save`로 행 전체를 다시 썼다. 판정 리스너(`upload.validation.results`)와 이 리스너는 서로 다른 스레드에서 돈다.
+
+| 순서 | DLQ 리스너 | 판정 리스너 | `uploads.status` |
+|---|---|---|---|
+| 1 | 요청 A의 포기 메시지를 받음 | | `PENDING` |
+| 2 | `findById`로 `PENDING`을 읽음 | | `PENDING` |
+| 3 | | 요청 B의 통과 판정으로 `READY`와 작업 J1을 커밋 | `READY` |
+| 4 | 읽어 둔 `PENDING`을 근거로 `FAILED`를 `save` | | `FAILED` |
+| 5 | | 요청 C의 통과 판정. 바꾸기 전이 `FAILED`라서 작업 J2를 또 만든다 | `READY` |
+
+- 4에서 5 사이에 업로드는 `FAILED`(`The server could not finish checking the file.`)로 보이지만, J1은 변환 중이다.
+- 5에서 같은 원본을 두 번 변환한다.
+- 이것이 lost update다. 두 쪽이 같은 행을 읽고 각자 고쳐 저장하면, 나중에 저장한 쪽이 그 사이에 커밋된 변경을 지운다.
+- 2와 3이 몇 밀리초 안에 겹쳐야 하므로 평소에는 잘 일어나지 않는다. worker가 요청을 하나씩 처리하므로 A의 포기와 B의 판정은 보통 수십 초 떨어져 도착한다. 일어나기 쉬운 경우는 api가 꺼져 있다 켜질 때다. 두 큐에 쌓인 메시지를 두 리스너가 같은 순간에 처리하기 시작한다. 재현하지는 않았고 코드에서 읽어 낸 것이다.
+- [위 항목](#판정이-사라지면-정상-파일이-failed로-끝나는-문제)의 `markValidationRequested`를 컬럼 하나만 바꾸는 UPDATE로 만든 것과 같은 이유의 문제다. 그때는 `markValidationFailed`에 같은 기준을 적용하지 않았다.
+
+### T — 과제
+
+- 판정이 어떤 순서로 와도 업로드 하나에 변환 작업은 하나만 생기게 한다.
+- 통과 판정이 한 번이라도 오면 업로드가 `READY`로 끝나고 변환이 시작되게 한다.
+- 검사 포기 처리가 이미 반영된 판정을 덮어쓰지 않게 한다.
+
+### A — 행동
+
+**1. 대안 비교.** 리뷰에서 세 가지가 나왔고, 다시 따지면서 네 번째(D)를 찾았다.
+
+| 안 | 내용 | 문제 1 | 문제 2 | 문제 3 |
+|---|---|---|---|---|
+| A | 변환 조건을 "이 업로드에 작업이 아직 없음"으로 (`existsByUploadId` 조회) | 고침 | 그대로 | 중복 작업은 막지만 잘못된 `FAILED` 표시는 남음 |
+| B | 변환 조건에 `REJECTED`만 추가 | 고침 | 그대로. `READY` → `REJECTED` → `READY`에서 작업이 두 번 생김 | 그대로 |
+| C | `markValidationFailed`를 조건부 UPDATE로 | 그대로 | 그대로 | 고침 |
+| D | `READY`는 되돌리지 않고, `READY`가 아닌 상태에서 통과하면 변환 시작 | 고침 | 고침 | C와 함께 쓰면 고침 |
+
+D와 C를 골랐다.
+
+- A로 문제 2까지 막으려면 결국 "`READY`면 거부 판정을 무시"를 따로 넣어야 한다. 그러면 D와 같아지고 작업 조회는 필요가 없어진다.
+- `TranscodeJobService.start`에 "작업이 있으면 시작하지 않음"을 넣는 방법도 맞지 않다. 출력 경로 `hls/{uploadId}/{jobId}/`와 PR #23의 "가장 최근 작업" 조회는 업로드 하나에 작업이 여러 개일 수 있다는 전제다. 나중에 재변환 기능을 넣을 때 그 검사가 방해가 된다.
+- D는 새 조회를 쓰지 않아서, `TranscodeJobRepository`를 바꾸는 PR #23과 부딪히지 않는다.
+
+**2. 통과가 거부를 이기는 근거.** 같은 파일을 두 번 검사해 결과가 다르면 둘 중 하나는 틀렸다. 통과는 ffprobe가 파일을 실제로 읽었다는 뜻이라 틀릴 수 없다. 거부는 메모리 할당 실패처럼 파일과 무관한 이유로도 나온다. 그래서 통과를 믿는다.
+
+**3. `READY`에서 나가는 길이 없음을 확인.** 업로드 상태를 바꾸는 코드를 모두 확인했다.
+
+| 코드 | 바꾸는 것 |
+|---|---|
+| `UploadService.applyValidationResult` | 고친 뒤: `READY`면 아무것도 바꾸지 않는다 |
+| `UploadService.markValidationFailed` → `UploadRepository.failIfPending` | 고친 뒤: `PENDING`만 `FAILED`로 |
+| `UploadRepository.failPendingCreatedBefore` (마감) | `PENDING`만 `FAILED`로 |
+| `UploadRepository.markValidationRequested` | 상태는 건드리지 않음 (요청 시각만) |
+| `UploadRepository.markOriginalDeleted` | 상태는 건드리지 않음 (원본 삭제 시각만) |
+
+`READY`에서 나가는 길이 없으므로 업로드는 `READY`로 한 번만 들어가고, 작업도 한 번만 생긴다.
+
+**4. 구현 (D).** `applyValidationResult`는 맨 앞에서 `READY`를 걸러 낸다. 그 뒤의 통과는 이제 조건 없이 변환을 시작한다. `startsTranscoding` 변수는 없어졌다.
+
+```java
+Upload upload = found.get();
+if (upload.getStatus() == UploadStatus.READY) {
+    log.info("Upload {} is already READY, so the {} verdict is ignored",
+            upload.getId(), result.valid() ? "passing" : "rejecting");
+    return;
+}
+
+if (!result.valid()) {
+    upload.reject(result.reason());
+    uploadRepository.save(upload);
+    return;
+}
+
+upload.markReady();
+uploadRepository.save(upload);
+transcodeJobService.start(upload);
+```
+
+- `READY` 확인은 행을 읽은 결과로 한다. 판정은 `upload.validation.results` 리스너 한 스레드가 하나씩 처리하고(동시성 설정이 없어 기본값 1), `READY`를 쓰는 곳은 이 메서드뿐이다. 그래서 읽은 뒤에 다른 쪽이 `READY`를 쓰는 경우는 없다.
+- `PENDING`, `FAILED`, `REJECTED`에서의 통과는 모두 변환을 시작한다. `FAILED`에서의 거부는 전처럼 `REJECTED`가 된다.
+
+**5. 구현 (C).** `UploadRepository`에 조건부 UPDATE를 추가했다. 마감 처리(`failPendingCreatedBefore`)와 같은 방식이다.
+
+```java
+@Transactional
+@Modifying
+@Query("""
+        update Upload u
+        set u.status = io.github.yoonki1207.floflow.api.domain.UploadStatus.FAILED,
+            u.failureReason = :reason
+        where u.id = :id
+          and u.status = io.github.yoonki1207.floflow.api.domain.UploadStatus.PENDING
+        """)
+int failIfPending(UUID id, String reason);
+```
+
+- 상태 확인과 변경이 SQL 한 문장이다. 판정 트랜잭션이 이미 `READY`로 커밋했으면 조건에 맞지 않아 0행이 바뀐다.
+- 판정 트랜잭션이 행을 고쳤지만 아직 커밋하지 않았으면, MySQL의 UPDATE는 그 행의 잠금이 풀릴 때까지 기다린 뒤 커밋된 최신 값으로 조건을 다시 본다.
+- 반대로 이 UPDATE가 먼저 커밋되면 판정이 `FAILED`를 `READY`로 바꾸고 작업을 만든다. 작업은 하나다.
+- `markValidationFailed`는 이 메서드를 한 번 부르고, 0이 돌아오면 `Upload {id} is unknown or no longer PENDING, so the failed check is ignored`를 남긴다. 없는 업로드와 이미 판정이 난 업로드는 로그에서 구분하지 않는다.
+
+**6. 테스트.**
+
+| 테스트 | 확인하는 것 |
+|---|---|
+| `UploadServiceTests.aPassingVerdictReplacesRejectedAndStartsTranscoding` | `REJECTED`에서 통과하면 `READY`가 되고 변환이 시작된다 (문제 1) |
+| `UploadServiceTests.ignoresARejectionThatArrivesAfterTheUploadPassed` | `READY`에 온 거부는 상태를 바꾸지 않고 저장도 하지 않는다 (문제 2) |
+| `UploadServiceTests.marksAPendingUploadFailedWhenTheWorkerGivesUp` | 고쳐 씀. 업로드를 읽지 않고 `failIfPending(id, 사유)`를 부른다. 원래의 `keepsAVerdictThatAlreadyArrived`, `ignoresAFailedCheckForAnUnknownUpload`는 가짜 저장소로는 확인할 것이 없어 지웠고, 아래 통합 테스트로 옮겼다 |
+| `ApiApplicationTests.startsOneTranscodeJobPerUploadWhateverOrderItsVerdictsArriveIn` | 실제 MySQL에서 거부 → 통과 → 거부, 통과 → 거부 → 통과 순서로 판정을 반영한다. 두 업로드 모두 `READY`이고 `transcode_jobs` 행이 1개다 |
+| `ApiApplicationTests.leavesAnUploadThatHasAVerdictAloneWhenItsRequestIsDeadLettered` | 실제 MySQL에서 `READY`, `REJECTED`, 없는 업로드에 `markValidationFailed`를 부른다. 상태와 사유가 그대로다 |
+
+`UploadService`만 고치기 전으로 되돌리고 `UploadServiceTests` 전체와 `startsOneTranscodeJobPerUploadWhateverOrderItsVerdictsArriveIn`을 돌리면, 새로 쓰거나 고쳐 쓴 테스트 4개가 실패한다. 단위 테스트 3개와 통합 테스트 1개다.
+
+### R — 결과
+
+**재현 (2026-12-06)**: Compose로 RabbitMQ, MySQL, MinIO를 띄우고 api만 실행했다(worker 없음). 파일을 업로드한 뒤, worker 대신 RabbitMQ 관리 API로 `upload.validation.results`에 판정 메시지를 1초 간격으로 직접 넣었다. 상태는 `GET /api/v1/uploads/{id}`로, 작업 수는 `transcode_jobs`에서 읽었다.
+
+| 판정 순서 | 고치기 전 | 고친 뒤 |
+|---|---|---|
+| 거부 → 통과 (문제 1) | `READY`, 작업 0개 | `READY`, 작업 1개 |
+| 통과 → 거부 (문제 2) | `REJECTED`(`The file could not be read as audio.`), 작업 1개 | `READY`, 작업 1개. api 로그: `Upload b0b68529-… is already READY, so the rejecting verdict is ignored` |
+| 통과 → 거부 → 통과 | `READY`, 작업 1개 | `READY`, 작업 1개. 거부와 두 번째 통과 모두 무시됐다 |
+| 통과 → `upload.validation.requests.dlq`에 그 업로드의 요청 | `READY`, 작업 1개 | `READY`, 작업 1개. api 로그: `Upload f4d0c2ff-… is unknown or no longer PENDING, so the failed check is ignored` |
+
+- 마지막 줄은 고치기 전에도 결과가 같다. 이 재현에서는 포기 메시지가 판정보다 늦게 와서, 문제 3의 경합(조회와 저장 사이에 판정이 커밋되는 경우)이 생기지 않기 때문이다. 경합은 밀리초 단위라 재현하지 않았다. C는 조회와 저장을 SQL 한 문장으로 합쳐 그 틈을 없애는 방식으로 막는다.
+- api 테스트는 62개에서 64개가 되었고 모두 통과한다.
+
+**대가**
+
+- 통과 판정 뒤에 오는 거부는 이제 아무 흔적 없이 무시된다(로그 한 줄만 남는다). 같은 파일에서 결과가 갈렸다는 것은 ffprobe가 파일과 무관한 이유로 실패했다는 신호인데, 그것을 모아 보는 곳은 없다.
+- 업로드 상태를 바꾸는 코드를 새로 넣을 때는 `READY`에서 나가는 길을 만들지 않아야 한다. 만들면 "`READY`가 될 때마다 변환 시작"이 다시 중복 작업으로 이어진다. 관리자가 다시 검사하게 하는 기능을 넣는다면 이 규칙부터 다시 정해야 한다.
+
+**남은 과제**
+
+- 검사가 한 번뿐인 업로드는 여전히 ffprobe의 메모리 할당 실패로 `REJECTED`가 될 수 있다. 이번 수정은 두 번째 검사가 있을 때만 도움이 된다.
+- 고치기 전 코드에서 같은 경로로 이미 생긴 데이터(작업 없는 `READY`, 작업 있는 `REJECTED`나 `FAILED`)는 고치지 않는다. 이번 수정은 앞으로 들어오는 판정에만 적용된다.
