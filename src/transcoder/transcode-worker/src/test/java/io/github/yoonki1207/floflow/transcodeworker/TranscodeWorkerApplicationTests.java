@@ -79,6 +79,10 @@ class TranscodeWorkerApplicationTests {
                 prefix + "128k/segment_000.m4s", prefix + "128k/segment_001.m4s", prefix + "128k/segment_002.m4s",
                 prefix + "256k/index.m3u8", prefix + "256k/init_2.mp4",
                 prefix + "256k/segment_000.m4s", prefix + "256k/segment_001.m4s", prefix + "256k/segment_002.m4s");
+        assertThat(storedContentType(prefix + "master.m3u8")).isEqualTo("application/vnd.apple.mpegurl");
+        assertThat(storedContentType(prefix + "128k/index.m3u8")).isEqualTo("application/vnd.apple.mpegurl");
+        assertThat(storedContentType(prefix + "128k/init_1.mp4")).isEqualTo("audio/mp4");
+        assertThat(storedContentType(prefix + "128k/segment_000.m4s")).isEqualTo("audio/mp4");
     }
 
     @Test
@@ -97,6 +101,10 @@ class TranscodeWorkerApplicationTests {
                 TranscodeQueues.REQUESTS_DLQ, 60_000, new ParameterizedTypeReference<>() {});
         assertThat(deadLettered).isEqualTo(request);
         assertThat(storedKeys(prefix)).isEmpty();
+    }
+
+    private String storedContentType(String key) {
+        return s3Client.headObject(request -> request.bucket(s3Properties.bucket()).key(key)).contentType();
     }
 
     private List<String> storedKeys(String prefix) {

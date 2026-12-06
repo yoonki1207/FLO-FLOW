@@ -68,8 +68,28 @@ public class TranscodeService {
         }
         for (Path file : files) {
             String key = prefix + directory.relativize(file);
-            s3Client.putObject(PutObjectRequest.builder().bucket(bucket).key(key).build(), RequestBody.fromFile(file));
+            PutObjectRequest request = PutObjectRequest.builder()
+                    .bucket(bucket)
+                    .key(key)
+                    .contentType(contentType(file))
+                    .build();
+            s3Client.putObject(request, RequestBody.fromFile(file));
         }
+    }
+
+    /**
+     * The Content-Type storage serves each file with, so players and CDNs know what they get. Left
+     * to itself, the SDK guesses from the extension and stores segments as application/octet-stream
+     * and init files as video/mp4.
+     */
+    static String contentType(Path file) {
+        String name = file.getFileName().toString();
+        return switch (name.substring(name.lastIndexOf('.') + 1)) {
+            case "m3u8" -> "application/vnd.apple.mpegurl";
+            // Init files and segments are fragmented MP4 that holds audio only.
+            case "mp4", "m4s" -> "audio/mp4";
+            default -> throw new IllegalStateException("ffmpeg wrote a file HLS does not use: " + name);
+        };
     }
 
     private static void deleteQuietly(Path directory) {
