@@ -1,5 +1,6 @@
 package io.github.yoonki1207.floflow.api.dto;
 
+import io.github.yoonki1207.floflow.api.domain.TranscodeJob;
 import io.github.yoonki1207.floflow.api.domain.Upload;
 import io.github.yoonki1207.floflow.api.domain.UploadStatus;
 import java.time.Instant;
@@ -12,18 +13,24 @@ import java.util.UUID;
  * @param status where the upload stands in the worker's check
  * @param failureReason why the upload was rejected, or null unless the status is REJECTED
  * @param createdAt when the upload was stored
+ * @param transcode the upload's newest transcode job, or null until the upload has one
  */
 public record UploadResponse(
-        UUID id, String filename, long size, UploadStatus status, String failureReason, Instant createdAt) {
+        UUID id, String filename, long size, UploadStatus status, String failureReason, Instant createdAt,
+        TranscodeJobResponse transcode) {
 
-    public static UploadResponse from(Upload upload) {
+    /**
+     * @param latestJob the upload's newest transcode job, or null if it has none
+     */
+    public static UploadResponse from(Upload upload, TranscodeJob latestJob) {
         return new UploadResponse(
                 upload.getId(),
                 upload.getOriginalFilename(),
                 upload.getSizeBytes(),
                 upload.getStatus(),
                 upload.getFailureReason(),
-                upload.getCreatedAt());
+                upload.getCreatedAt(),
+                latestJob == null ? null : TranscodeJobResponse.from(latestJob));
     }
 
 }

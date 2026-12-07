@@ -11,11 +11,10 @@ import org.springframework.context.annotation.Configuration;
 @Configuration
 public class RabbitConfig {
 
-    // Spring creates each queue on the broker if it is missing. The api declares the two request
-    // queues too, so it does not matter which app starts first, and the declarations must match
+    // Spring creates each queue on the broker if it is missing. The api declares the same four
+    // queues, so it does not matter which app starts first, and the declarations must match
     // exactly: RabbitMQ refuses a queue that is declared twice with different settings, and it
-    // cannot change the settings of a queue that already exists. The api does not read results
-    // yet; when it does, it must declare the two result queues the same way.
+    // cannot change the settings of a queue that already exists.
     //
     // The result queues must exist before a result is sent: results go out with mandatory set, so
     // one sent to a missing queue comes back and the job is retried. The dead-letter queues are

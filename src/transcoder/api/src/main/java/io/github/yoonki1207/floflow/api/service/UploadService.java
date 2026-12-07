@@ -2,6 +2,7 @@ package io.github.yoonki1207.floflow.api.service;
 
 import io.github.yoonki1207.floflow.api.config.S3Properties;
 import io.github.yoonki1207.floflow.api.domain.AudioFormat;
+import io.github.yoonki1207.floflow.api.domain.TranscodeJob;
 import io.github.yoonki1207.floflow.api.domain.Upload;
 import io.github.yoonki1207.floflow.api.domain.UploadStatus;
 import io.github.yoonki1207.floflow.api.dto.UploadResponse;
@@ -14,6 +15,7 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -79,21 +81,26 @@ public class UploadService {
             return saved;
         });
 
-        return UploadResponse.from(upload);
+        // A new upload has not been checked yet, so it has no transcode job.
+        return UploadResponse.from(upload, null);
     }
 
-    /** All uploads, newest first. */
+    /** All uploads, newest first, each with its newest transcode job. */
     public List<UploadResponse> list() {
-        return uploadRepository.findAllByOrderByCreatedAtDesc().stream()
-                .map(UploadResponse::from)
+        List<Upload> uploads = uploadRepository.findAllByOrderByCreatedAtDesc();
+        // One query for the jobs of all uploads, instead of one per upload.
+        Map<UUID, TranscodeJob> latestJobs = transcodeJobService.latestJobs(
+                uploads.stream().map(Upload::getId).toList());
+        return uploads.stream()
+                .map(upload -> UploadResponse.from(upload, latestJobs.get(upload.getId())))
                 .toList();
     }
 
-    /** One upload, with its current status. */
+    /** One upload, with its current status and its newest transcode job. */
     public UploadResponse get(UUID id) {
-        return uploadRepository.findById(id)
-                .map(UploadResponse::from)
+        Upload upload = uploadRepository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "No upload has the id " + id + "."));
+        return UploadResponse.from(upload, transcodeJobService.latestJob(id).orElse(null));
     }
 
     /**
