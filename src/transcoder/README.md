@@ -1,6 +1,6 @@
 # transcoder
 
-오디오 파일을 받아 큐를 거쳐 FFmpeg로 변환하고 S3에 저장하는 파이프라인. 업로드, 검증, HLS 변환과 저장, 변환 결과 기록과 조회까지 구현했다.
+오디오 파일을 받아 큐를 거쳐 FFmpeg로 변환하고 S3에 저장하는 파이프라인. 업로드, 검증, HLS 변환과 저장, 변환 결과 기록과 조회, 유통사의 앨범 전달 수신까지 구현했다.
 
 Java 21, Spring Boot 4.2, RabbitMQ 4, MySQL 8.4, MinIO(S3), FFmpeg
 
@@ -28,6 +28,7 @@ api ← RabbitMQ ← transcode-worker  변환 결과 (실패는 DLQ로)
 - [x] 정리 작업 (거부된 원본, 주인 없는 원본, 보낸 outbox 행)
 - [x] AAC 변환 (64/128/256kbps)과 HLS 세그먼트, S3 저장 (transcode-worker)
 - [x] 변환 결과 기록과 조회 (api)
+- [x] 유통사의 앨범 전달 수신 (앨범 정보 JSON + 곡별 음원을 요청 하나로)과 곡별 재생 가능 여부 조회
 
 ## 실행
 
@@ -54,6 +55,25 @@ curl localhost:8080/api/v1/uploads/<id>
 상태: `PENDING` → `READY`(통과) / `REJECTED`(파일 문제) / `FAILED`(시스템 문제)
 
 변환 상태(`transcode.status`, `READY`가 된 업로드부터): `QUEUED` → `SUCCEEDED`(`transcode.masterPlaylistKey`에 master 플레이리스트 위치) / `FAILED`. `FAILED`도 나중에 `SUCCEEDED`로 바뀔 수 있다. 같은 요청이 두 번 전달되어 한 번은 포기하고 다른 한 번은 파일을 모두 저장한 경우다.
+
+앨범 전달 (유통사가 앨범 1장을 요청 하나로 보낸다):
+
+```sh
+samples/ingest/deliver.sh   # 견본 유통사 2곳을 등록하고 견본 전달 6건을 보낸다
+curl localhost:8080/api/v1/releases/<id>
+```
+
+직접 보낼 때는 유통사를 등록하고, 받은 id로 앨범 정보(`metadata` 조각)와 음원(`files` 조각)을 함께 보낸다. `metadata` 조각에는 `type=application/json`을 붙여야 한다. 형식은 `samples/ingest/album.json`을 참고한다.
+
+```sh
+curl -H 'Content-Type: application/json' \
+  -d '{"name": "유통사A", "contractStartsAt": "2026-01-01T00:00:00+09:00"}' \
+  localhost:8080/api/v1/distributors
+curl -F 'metadata=@release.json;type=application/json' -F files=@01.wav -F files=@02.flac \
+  localhost:8080/api/v1/distributors/<유통사 id>/releases
+```
+
+곡마다 위 업로드와 같은 검증과 변환을 거친다. `tracks[].playable`은 저장하지 않고 조회할 때 계산한다: 지금이 앨범의 공개 기간(`validityPeriod`) 안이고, 유통사의 계약이 끝나지 않았고, 그 곡의 변환이 `SUCCEEDED`일 때 `true`다.
 
 관리 화면: RabbitMQ `localhost:15672`, MinIO `localhost:9001`. 계정은 `env.example`에 있다.
 

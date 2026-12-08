@@ -1,0 +1,59 @@
+{
+  "distributorReleaseId": "A-1001",
+  "icpn": "8800000000017",
+  "releaseType": "ALBUM",
+  "displayTitle": "사계",
+  "displayArtistName": "가수A",
+  "labelName": "봄레이블",
+  "genre": "Ballad",
+  "releaseDate": "2026-03-01",
+  "originalReleaseDate": null,
+  "pLine": "℗ 2026 봄레이블",
+  "validityPeriod": { "startDateTime": "2026-03-01T18:00:00+09:00", "endDateTime": null },
+  "soundRecordings": [
+    {
+      "discNumber": 1,
+      "sequenceNumber": 1,
+      "isrc": "KRA402600001",
+      "displayTitle": "봄날",
+      "versionTitle": null,
+      "displayArtistName": "가수A",
+      "parentalWarningType": "NOT_EXPLICIT",
+      "titleTrack": true,
+      "contributors": [
+        { "role": "LYRICIST", "name": "김작사" },
+        { "role": "COMPOSER", "name": "이작곡" },
+        { "role": "ARRANGER", "name": "박편곡" }
+      ],
+      "fileName": "album-01.wav"
+    },
+    {
+      "discNumber": 1,
+      "sequenceNumber": 2,
+      "isrc": "KRA402600002",
+      "displayTitle": "여름밤",
+      "versionTitle": null,
+      "displayArtistName": "가수A",
+      "parentalWarningType": "EXPLICIT",
+      "titleTrack": false,
+      "contributors": [
+        { "role": "LYRICIST", "name": "김작사" },
+        { "role": "COMPOSER", "name": "이작곡" },
+        { "role": "LYRICIST", "name": "최작사" }
+      ],
+      "fileName": "album-02.flac"
+    },
+    {
+      "discNumber": 1,
+      "sequenceNumber": 3,
+      "isrc": "KRA402600003",
+      "displayTitle": "가을비",
+      "versionTitle": "Inst.",
+      "displayArtistName": "가수A",
+      "parentalWarningType": "NOT_EXPLICIT",
+      "titleTrack": false,
+      "contributors": [],
+      "fileName": "album-03-adpcm.wav"
+    }
+  ]
+}

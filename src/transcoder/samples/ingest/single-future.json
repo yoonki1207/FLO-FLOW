@@ -1,0 +1,29 @@
+{
+  "distributorReleaseId": "A-1003",
+  "icpn": "8800000000031",
+  "releaseType": "SINGLE",
+  "displayTitle": "겨울잠",
+  "displayArtistName": "가수A",
+  "labelName": "봄레이블",
+  "genre": null,
+  "releaseDate": "2027-01-01",
+  "originalReleaseDate": null,
+  "pLine": null,
+  "validityPeriod": { "startDateTime": "2027-01-01T00:00:00+09:00", "endDateTime": null },
+  "soundRecordings": [
+    {
+      "discNumber": 1,
+      "sequenceNumber": 1,
+      "isrc": "KRA402700001",
+      "displayTitle": "겨울잠",
+      "versionTitle": null,
+      "displayArtistName": "가수A",
+      "parentalWarningType": "NOT_EXPLICIT",
+      "titleTrack": true,
+      "contributors": [
+        { "role": "COMPOSER", "name": "이작곡" }
+      ],
+      "fileName": "future-01.flac"
+    }
+  ]
+}
