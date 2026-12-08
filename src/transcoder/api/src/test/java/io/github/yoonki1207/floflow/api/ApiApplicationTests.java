@@ -4,22 +4,32 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.contains;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.jayway.jsonpath.JsonPath;
 import io.github.yoonki1207.floflow.api.config.S3Properties;
 import io.github.yoonki1207.floflow.api.domain.AudioFormat;
+import io.github.yoonki1207.floflow.api.domain.CreditRole;
 import io.github.yoonki1207.floflow.api.domain.OutboxMessage;
+import io.github.yoonki1207.floflow.api.domain.Release;
+import io.github.yoonki1207.floflow.api.domain.Track;
+import io.github.yoonki1207.floflow.api.domain.TrackCredit;
 import io.github.yoonki1207.floflow.api.domain.TranscodeJob;
 import io.github.yoonki1207.floflow.api.domain.TranscodeJobStatus;
 import io.github.yoonki1207.floflow.api.domain.Upload;
 import io.github.yoonki1207.floflow.api.domain.UploadStatus;
+import io.github.yoonki1207.floflow.api.repository.DistributorRepository;
 import io.github.yoonki1207.floflow.api.repository.OutboxMessageRepository;
+import io.github.yoonki1207.floflow.api.repository.ReleaseRepository;
+import io.github.yoonki1207.floflow.api.repository.TrackCreditRepository;
+import io.github.yoonki1207.floflow.api.repository.TrackRepository;
 import io.github.yoonki1207.floflow.api.repository.TranscodeJobRepository;
 import io.github.yoonki1207.floflow.api.repository.UploadRepository;
 import io.github.yoonki1207.floflow.api.service.OrphanOriginalCleanup;
@@ -39,6 +49,8 @@ import io.github.yoonki1207.floflow.common.UploadValidationResult;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -52,8 +64,10 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.ParameterizedTypeReference;
+import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.IllegalTransactionStateException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -69,6 +83,7 @@ import software.amazon.awssdk.services.s3.model.S3Exception;
 class ApiApplicationTests {
 
     private static final byte[] WAV = "RIFF____WAVEfmt and some audio bytes".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] FLAC = "fLaC and some audio bytes".getBytes(StandardCharsets.US_ASCII);
 
     @Autowired
     MockMvc mockMvc;
@@ -114,6 +129,18 @@ class ApiApplicationTests {
 
     @Autowired
     OrphanOriginalCleanup orphanOriginalCleanup;
+
+    @Autowired
+    DistributorRepository distributorRepository;
+
+    @Autowired
+    ReleaseRepository releaseRepository;
+
+    @Autowired
+    TrackRepository trackRepository;
+
+    @Autowired
+    TrackCreditRepository trackCreditRepository;
 
     @Test
     void contextLoads() {
@@ -477,6 +504,172 @@ class ApiApplicationTests {
         } finally {
             s3Client.deleteObject(request -> request.bucket(s3Properties.bucket()).key(unknown));
         }
+    }
+
+    @Test
+    void storesADeliveredReleaseAndAsksTheWorkerToCheckEachTrack() throws Exception {
+        String distributorId = registerDistributor();
+
+        String body = deliver(distributorId, "A-1001").andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        UUID releaseId = UUID.fromString(JsonPath.read(body, "$.id"));
+        UUID firstUpload = UUID.fromString(JsonPath.read(body, "$.tracks[0].upload.id"));
+        UUID secondUpload = UUID.fromString(JsonPath.read(body, "$.tracks[1].upload.id"));
+
+        // One row in releases, with the values as MySQL holds them.
+        Release release = releaseRepository.findById(releaseId).orElseThrow();
+        assertThat(release.getDistributorId()).isEqualTo(UUID.fromString(distributorId));
+        assertThat(release.getDistributorReleaseId()).isEqualTo("A-1001");
+        assertThat(release.getUpc()).isEqualTo("8800000000017");
+        assertThat(release.getTitle()).isEqualTo("봄날");
+        assertThat(release.getPLine()).isEqualTo("℗ 2026 봄레이블");
+        assertThat(release.getReleaseDate()).isEqualTo(LocalDate.of(2026, 3, 1));
+        // Sent as 18:00 at +09:00.
+        assertThat(release.getAvailableFrom()).isEqualTo(Instant.parse("2026-03-01T09:00:00Z"));
+        assertThat(release.getAvailableUntil()).isNull();
+
+        // Two rows in tracks, each pointing at its own row in uploads.
+        List<Track> tracks = trackRepository.findByReleaseId(releaseId).stream()
+                .sorted(Comparator.comparingInt(Track::getTrackNumber))
+                .toList();
+        assertThat(tracks).extracting(Track::getUploadId).containsExactly(firstUpload, secondUpload);
+        assertThat(tracks).extracting(Track::getIsrc).containsExactly("KRA402600001", "KRA402600002");
+        assertThat(tracks).extracting(Track::isExplicit).containsExactly(false, true);
+        assertThat(tracks).extracting(Track::isTitleTrack).containsExactly(true, false);
+        assertThat(uploadRepository.findById(firstUpload).orElseThrow().getOriginalFilename()).isEqualTo("01-bomnal.flac");
+        assertThat(uploadRepository.findById(secondUpload).orElseThrow().getStatus()).isEqualTo(UploadStatus.PENDING);
+
+        // Three rows in track_credits, all on the first track.
+        assertThat(trackCreditRepository.findByTrackIdIn(List.of(tracks.get(0).getId(), tracks.get(1).getId())))
+                .extracting(TrackCredit::getTrackId, TrackCredit::getRole, TrackCredit::getName, TrackCredit::getSortOrder)
+                .containsExactlyInAnyOrder(
+                        tuple(tracks.get(0).getId(), CreditRole.LYRICIST, "김작사", 1),
+                        tuple(tracks.get(0).getId(), CreditRole.LYRICIST, "박작사", 2),
+                        tuple(tracks.get(0).getId(), CreditRole.COMPOSER, "이작곡", 1));
+
+        // Each file is stored under its upload's id.
+        assertThat(objectExists("originals/" + firstUpload + ".flac")).isTrue();
+        assertThat(objectExists("originals/" + secondUpload + ".wav")).isTrue();
+
+        // One request per track to check its file, written with the rows and then published.
+        for (UUID uploadId : List.of(firstUpload, secondUpload)) {
+            assertThat(outboxMessageFor(uploadId.toString()).getDestination()).isEqualTo(UploadQueues.VALIDATION_REQUESTS);
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertThat(outboxMessageFor(uploadId.toString()).getPublishedAt()).isNotNull());
+        }
+
+        // Reading it back gives what was delivered. Nothing is checked yet, so nothing is playable.
+        mockMvc.perform(get("/api/v1/releases/" + releaseId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.displayTitle").value("봄날"))
+                .andExpect(jsonPath("$.validityPeriod.startDateTime").value("2026-03-01T09:00:00Z"))
+                .andExpect(jsonPath("$.tracks[0].contributors[*].name").value(contains("김작사", "박작사", "이작곡")))
+                .andExpect(jsonPath("$.tracks[*].upload.status").value(contains("PENDING", "PENDING")))
+                .andExpect(jsonPath("$.tracks[*].playable").value(contains(false, false)));
+    }
+
+    @Test
+    void showsOnlyTheTranscodedTrackAsPlayable() throws Exception {
+        String body = deliver(registerDistributor(), "A-1001").andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        String releaseId = JsonPath.read(body, "$.id");
+        String firstUpload = JsonPath.read(body, "$.tracks[0].upload.id");
+
+        // Plays the worker passing the first track's file, then the transcode-worker storing its HLS files.
+        TranscodeRequest request = passAndAwaitTranscodeRequest(firstUpload);
+        rabbitTemplate.convertAndSend(TranscodeQueues.RESULTS,
+                new TranscodeResult(request.jobId(), request.outputPrefix() + "master.m3u8"));
+
+        // The second track was never checked, so it stays where it was.
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                mockMvc.perform(get("/api/v1/releases/" + releaseId))
+                        .andExpect(jsonPath("$.tracks[0].upload.status").value("READY"))
+                        .andExpect(jsonPath("$.tracks[0].upload.transcode.status").value("SUCCEEDED"))
+                        .andExpect(jsonPath("$.tracks[0].playable").value(true))
+                        .andExpect(jsonPath("$.tracks[1].upload.status").value("PENDING"))
+                        .andExpect(jsonPath("$.tracks[1].playable").value(false)));
+    }
+
+    @Test
+    void refusesAReleaseTheDistributorAlreadyDelivered() throws Exception {
+        String distributorId = registerDistributor();
+        deliver(distributorId, "A-1001").andExpect(status().isCreated());
+        long releases = releaseRepository.count();
+        long tracks = trackRepository.count();
+        long uploads = uploadRepository.count();
+
+        deliver(distributorId, "A-1001")
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.detail")
+                        .value("This distributor already delivered a release with the distributorReleaseId A-1001."));
+
+        // Other tests add rows of their own, but none runs at the same time as this one.
+        assertThat(releaseRepository.count()).isEqualTo(releases);
+        assertThat(trackRepository.count()).isEqualTo(tracks);
+        assertThat(uploadRepository.count()).isEqualTo(uploads);
+        // Another distributor may use the same id for a release of its own.
+        deliver(registerDistributor(), "A-1001").andExpect(status().isCreated());
+    }
+
+    @Test
+    void refusesToRecordAnUploadOutsideATransaction() {
+        assertThatThrownBy(() -> uploadService.record(
+                new UploadService.StoredOriginal(UUID.randomUUID(), "a.wav", AudioFormat.WAV, 10)))
+                .isInstanceOf(IllegalTransactionStateException.class);
+    }
+
+    /** Registers a distributor whose contract has no end, under a name no other test uses. */
+    private String registerDistributor() throws Exception {
+        String body = mockMvc.perform(post("/api/v1/distributors")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name": "Distributor %s", "contractStartsAt": "2026-01-01T00:00:00+09:00"}
+                                """.formatted(UUID.randomUUID())))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        return JsonPath.read(body, "$.id");
+    }
+
+    /** Delivers a single with two tracks, a FLAC and a WAV, whose availability began in the past. */
+    private ResultActions deliver(String distributorId, String distributorReleaseId) throws Exception {
+        String metadata = """
+                {
+                  "distributorReleaseId": "%s",
+                  "icpn": "8800000000017",
+                  "releaseType": "SINGLE",
+                  "displayTitle": "봄날",
+                  "displayArtistName": "가수A",
+                  "labelName": "봄레이블",
+                  "genre": "Ballad",
+                  "releaseDate": "2026-03-01",
+                  "pLine": "℗ 2026 봄레이블",
+                  "validityPeriod": { "startDateTime": "2026-03-01T18:00:00+09:00" },
+                  "soundRecordings": [
+                    {
+                      "discNumber": 1, "sequenceNumber": 1, "isrc": "KRA402600001",
+                      "displayTitle": "봄날", "displayArtistName": "가수A",
+                      "parentalWarningType": "NOT_EXPLICIT", "titleTrack": true,
+                      "contributors": [
+                        { "role": "LYRICIST", "name": "김작사" },
+                        { "role": "COMPOSER", "name": "이작곡" },
+                        { "role": "LYRICIST", "name": "박작사" }
+                      ],
+                      "fileName": "01-bomnal.flac"
+                    },
+                    {
+                      "discNumber": 1, "sequenceNumber": 2, "isrc": "KRA402600002",
+                      "displayTitle": "봄날 (Inst.)", "versionTitle": "Inst.", "displayArtistName": "가수A",
+                      "parentalWarningType": "EXPLICIT", "titleTrack": false,
+                      "contributors": [],
+                      "fileName": "02-bomnal-inst.wav"
+                    }
+                  ]
+                }
+                """.formatted(distributorReleaseId);
+        return mockMvc.perform(multipart("/api/v1/distributors/" + distributorId + "/releases")
+                .file(new MockMultipartFile("metadata", "", "application/json", metadata.getBytes(StandardCharsets.UTF_8)))
+                .file(new MockMultipartFile("files", "01-bomnal.flac", null, FLAC))
+                .file(new MockMultipartFile("files", "02-bomnal-inst.wav", null, WAV)));
     }
 
     /** Stores an original and saves its row straight to the database, with the given age and status. */
