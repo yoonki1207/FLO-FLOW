@@ -71,7 +71,7 @@ RabbitMQ 장애가 나면, 이미 S3와 DB에 저장된 업로드가 더 이상 
 **남은 과제**
 
 - worker가 판정을 보낼 때는 아직 수신 확인을 받지 않는다. 판정이 사라지면 10분 뒤의 재요청이 복구한다([판정이 사라지면 정상 파일이 `FAILED`로 끝나는 문제](#판정이-사라지면-정상-파일이-failed로-끝나는-문제)).
-- api를 여러 대 띄우면 릴레이가 같은 행을 동시에 보낼 수 있다. 행 잠금(`SKIP LOCKED`)이 필요하다.
+- api를 여러 대 띄우면 릴레이가 같은 행을 동시에 보낼 수 있다. api 스케일 아웃은 지금 급한 일이 아니어서 api를 한 대로 고정해 운영한다(2026-12-08 결정). 한 대에서는 이 중복이 생기지 않으므로 지금은 고치지 않는다. 여러 대로 늘리려면 먼저 릴레이의 조회(`findTop100ByPublishedAtIsNullOrderByIdAsc`)에 행 잠금(`SKIP LOCKED`)을 넣어야 한다.
 
 ---
 
@@ -399,7 +399,7 @@ api 테스트는 54개에서 57개가 되었고 모두 통과한다.
 
 - worker는 여전히 수신 확인 없이 판정을 보낸다. 판정이 사라지면 복구는 되지만 재요청 간격(10분)만큼 늦는다.
 - 재요청은 "검증이 느린 것"과 "메시지가 사라진 것"을 구분하지 못한다. 위의 중복 검사가 그 결과다.
-- api를 여러 대 띄우면 재요청도 중복된다. `PendingUploadTimeout`의 조회에는 잠금이 없어서, 두 인스턴스가 같은 업로드를 읽고 각자 요청을 쓴다.
+- api를 여러 대 띄우면 재요청도 중복된다. `PendingUploadTimeout`의 조회에는 잠금이 없어서, 두 인스턴스가 같은 업로드를 읽고 각자 요청을 쓴다. api 스케일 아웃은 지금 급한 일이 아니어서 api를 한 대로 고정해 운영한다(2026-12-08 결정). 한 대에서는 이 중복이 생기지 않으므로 지금은 고치지 않는다.
 - 분석에서 찾은 릴레이의 중복 전송은 고치지 않았다. 릴레이는 수신 확인을 5초(`CONFIRM_TIMEOUT_SECONDS`) 안에 받지 못하면 그 행을 안 보낸 것으로 두고, 1초(`outbox.relay.fixed-delay-ms`) 뒤의 다음 실행에서 다시 보낸다. 밀린 행이 1개이고 브로커가 수신 확인을 계속 미루면, 약 6초마다 같은 메시지를 한 번씩 더 보낸다. 10분이면 약 100번이다. 유실이 아니라 중복이다. 이 상황은 재현하지 않았고 코드에서 읽어 낸 것이다.
 - worker의 `AudioProbe.probe`는 ffprobe의 종료 코드가 0이 아니면 이유와 관계없이 "읽을 수 없는 파일"로 보고, 판정은 `REJECTED`(`The file could not be read as audio.`)가 된다. ffprobe가 파일과 무관한 이유로 죽어도(예: 운영체제가 프로세스를 강제 종료) 같은 판정이 나온다. `UploadService.applyValidationResult`는 현재 상태를 보지 않고 판정을 덮어쓰므로, 재요청으로 같은 업로드를 다시 검사하다가 이 일이 생기면 이미 `READY`인 업로드가 `REJECTED`로 바뀐다. `AudioProbe`의 이 동작은 재요청 이전부터 있었고, 첫 검사에서 생기면 정상 파일이 바로 `REJECTED`가 된다. PR 리뷰에서 나온 지적이다.
   → 해결했다. 두 경우는 종료 코드로 구분된다. ffprobe가 파일을 읽고 이해하지 못하면 1로 끝난다(텍스트 파일, `RIFF`+4바이트+`WAVE` 뒤가 쓰레기인 파일, `fLaC` 뒤가 쓰레기인 파일 모두 1). 시그널로 강제 종료되면 Java의 `Process.exitValue()`가 128 + 시그널 번호를 돌려준다(SIGKILL 137, SIGSEGV 139, SIGTERM 143). 그래서 `AudioProbe.probe`는 1이면 지금처럼 `Optional.empty()`(→ `REJECTED`)를 돌려주고, 그 밖의 0이 아닌 값이면 `IllegalStateException("ffprobe stopped with exit code 137 before it judged the file")`을 던진다. 예외는 기존 재시도 경로를 탄다: worker 리스너가 1, 2, 4, 8, 16초 간격으로 다시 검사하고, 끝내 실패하면 요청이 `upload.validation.requests.dlq`로 가고, api가 업로드를 `FAILED`로 바꾼다. `FAILED`로 바꾸는 `markValidationFailed`는 상태가 `PENDING`일 때만 바꾸므로, 이미 `READY`인 업로드는 그대로 남는다.
