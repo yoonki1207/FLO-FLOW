@@ -66,7 +66,3 @@ curl localhost:8080/api/v1/uploads/<id>
 ```
 
 Testcontainers를 쓰므로 Docker가 켜져 있어야 한다.
-
-## 문서
-
-- [기술적 도전과 트러블슈팅](../../docs/technical-challenge.md)
