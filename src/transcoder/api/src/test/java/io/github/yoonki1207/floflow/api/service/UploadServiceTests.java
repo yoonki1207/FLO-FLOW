@@ -131,6 +131,18 @@ class UploadServiceTests {
     }
 
     @Test
+    void storeOnlyPutsTheFileInStorage() {
+        UploadService.StoredOriginal original = service.store(file("sample.flac", FLAC_CONTENT), AudioFormat.FLAC);
+
+        assertThat(storedRequest().key()).isEqualTo("originals/" + original.id() + ".flac");
+        assertThat(original.filename()).isEqualTo("sample.flac");
+        assertThat(original.format()).isEqualTo(AudioFormat.FLAC);
+        assertThat(original.sizeBytes()).isEqualTo(FLAC_CONTENT.length());
+        // No row and no request yet; record() writes them, inside the caller's transaction.
+        verifyNoInteractions(uploadRepository, outbox, transactionManager);
+    }
+
+    @Test
     void listsUploadsInTheOrderTheRepositoryGivesThem() {
         Upload newer = upload("b.flac", AudioFormat.FLAC);
         Upload older = upload("a.wav", AudioFormat.WAV);

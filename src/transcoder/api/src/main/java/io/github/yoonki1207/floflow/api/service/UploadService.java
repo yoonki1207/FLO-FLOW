@@ -22,6 +22,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
@@ -55,34 +57,85 @@ public class UploadService {
     }
 
     /**
+     * A file that is stored in S3 and has no upload row yet.
+     *
+     * @param id the id the file is stored under, and the id its upload row will have
+     * @param filename the file name the client sent
+     * @param sizeBytes the file size in bytes
+     */
+    public record StoredOriginal(UUID id, String filename, AudioFormat format, long sizeBytes) {
+    }
+
+    /**
      * Accepts a WAV or FLAC file, stores it, records it, and asks the worker to check it. The
-     * file name must have the right extension, and the content must start with that format's
-     * signature. The deeper check happens later in the worker, so the upload starts as PENDING.
+     * deeper check happens later in the worker, so the upload starts as PENDING.
      */
     public UploadResponse upload(MultipartFile file) {
+        AudioFormat format = check(file);
+        // The file goes in first, so a row never points at a file that is not there. It stays
+        // outside the transaction, so a slow 1 GB upload does not hold a database connection.
+        StoredOriginal original = store(file, format);
+        // The row and the request to check it are saved together or not at all. RabbitMQ is not
+        // touched here; the outbox relay sends the request, so an outage only delays it.
+        Upload upload = transaction.execute(status -> record(original));
+
+        // A new upload has not been checked yet, so it has no transcode job.
+        return UploadResponse.from(upload, null);
+    }
+
+    /**
+     * Checks a file without storing anything: its name must have the right extension, and its
+     * content must start with that format's signature.
+     *
+     * @return the file's format
+     * @throws ResponseStatusException with 400 and the reason, if the file is not acceptable
+     */
+    public AudioFormat check(MultipartFile file) {
         AudioFormat format = AudioFormat.fromFilename(file.getOriginalFilename())
                 .orElseThrow(() -> badRequest("Only .wav and .flac files are accepted."));
 
         if (!format.matches(readHeader(file))) {
             throw badRequest("The file content is not a valid " + format + " file.");
         }
+        return format;
+    }
 
+    /**
+     * Stores a checked file in S3 under a new id. The database is not touched, so this can run
+     * outside a transaction; {@link #record} writes the row afterwards.
+     */
+    public StoredOriginal store(MultipartFile file, AudioFormat format) {
         UUID id = UUID.randomUUID();
-        String key = originalKey(id, format);
-        // The file goes in first, so a row never points at a file that is not there. It stays
-        // outside the transaction, so a slow 1 GB upload does not hold a database connection.
-        store(file, key);
-        // The row and the request to check it are saved together or not at all. RabbitMQ is not
-        // touched here; the outbox relay sends the request, so an outage only delays it.
-        Upload upload = transaction.execute(status -> {
-            Upload saved = uploadRepository.save(
-                    new Upload(id, file.getOriginalFilename(), format, file.getSize(), Instant.now()));
-            outbox.enqueue(UploadQueues.VALIDATION_REQUESTS, new UploadValidationRequest(id, key));
-            return saved;
-        });
+        PutObjectRequest request = PutObjectRequest.builder()
+                .bucket(bucket)
+                .key(originalKey(id, format))
+                .build();
 
-        // A new upload has not been checked yet, so it has no transcode job.
-        return UploadResponse.from(upload, null);
+        try (InputStream in = file.getInputStream()) {
+            // Streams the file, so even a 1 GB upload is never held in memory.
+            s3Client.putObject(request, RequestBody.fromInputStream(in, file.getSize()));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return new StoredOriginal(id, file.getOriginalFilename(), format, file.getSize());
+    }
+
+    /**
+     * Records a stored file as a PENDING upload and queues the request to check it. Both are
+     * written in the caller's transaction, so they are saved if and only if the caller's own
+     * changes are. MANDATORY makes a call outside a transaction fail at once.
+     *
+     * <p>The upload's creation time is the moment of this call, not the moment its file was
+     * sent. The deadline for the worker's verdict counts from the creation time, and the worker
+     * cannot start before the row and its request exist.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Upload record(StoredOriginal original) {
+        Upload saved = uploadRepository.save(new Upload(
+                original.id(), original.filename(), original.format(), original.sizeBytes(), Instant.now()));
+        outbox.enqueue(UploadQueues.VALIDATION_REQUESTS,
+                new UploadValidationRequest(original.id(), originalKey(original.id(), original.format())));
+        return saved;
     }
 
     /** All uploads, newest first, each with its newest transcode job. */
@@ -167,20 +220,6 @@ public class UploadService {
      */
     static String originalKey(UUID id, AudioFormat format) {
         return "originals/" + id + "." + format.extension();
-    }
-
-    private void store(MultipartFile file, String key) {
-        PutObjectRequest request = PutObjectRequest.builder()
-                .bucket(bucket)
-                .key(key)
-                .build();
-
-        try (InputStream in = file.getInputStream()) {
-            // Streams the file, so even a 1 GB upload is never held in memory.
-            s3Client.putObject(request, RequestBody.fromInputStream(in, file.getSize()));
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
     }
 
     private static byte[] readHeader(MultipartFile file) {
