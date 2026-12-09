@@ -73,7 +73,7 @@ curl -F 'metadata=@release.json;type=application/json' -F files=@01.wav -F files
   localhost:8080/api/v1/distributors/<유통사 id>/releases
 ```
 
-곡마다 위 업로드와 같은 검증과 변환을 거친다. `tracks[].playable`은 저장하지 않고 조회할 때 계산한다: 지금이 앨범의 공개 기간(`validityPeriod`) 안이고, 유통사의 계약이 끝나지 않았고, 그 곡의 변환이 `SUCCEEDED`일 때 `true`다.
+곡마다 위 업로드와 같은 검증과 변환을 거친다. `tracks[].playable`은 저장하지 않고 조회할 때 계산한다: 지금이 앨범의 공개 기간(`validityPeriod`) 안이고, 유통사의 계약 기간 안이고, 그 곡의 변환이 `SUCCEEDED`일 때 `true`다.
 
 관리 화면: RabbitMQ `localhost:15672`, MinIO `localhost:9001`. 계정은 `env.example`에 있다.
 

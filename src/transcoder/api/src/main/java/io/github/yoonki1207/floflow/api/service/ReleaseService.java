@@ -146,7 +146,8 @@ public class ReleaseService {
      * <ol>
      *   <li>the moment is inside the release's availability period. The start is included and
      *       the end is not; no end means the period does not end.</li>
-     *   <li>the distributor's contract has not ended; no end date means it does not end.</li>
+     *   <li>the moment is inside the distributor's contract. The start is included and the end is
+     *       not; no end date means the contract does not end.</li>
      *   <li>the track's newest transcode job is SUCCEEDED, so there are files to stream.</li>
      * </ol>
      * Nothing stores the answer. It is worked out on each read, so it changes when a date passes
@@ -157,8 +158,8 @@ public class ReleaseService {
     static boolean playable(Release release, Distributor distributor, TranscodeJob latestJob, Instant now) {
         boolean available = !now.isBefore(release.getAvailableFrom())
                 && (release.getAvailableUntil() == null || now.isBefore(release.getAvailableUntil()));
-        boolean underContract = distributor.getContractEndsAt() == null
-                || now.isBefore(distributor.getContractEndsAt());
+        boolean underContract = !now.isBefore(distributor.getContractStartsAt())
+                && (distributor.getContractEndsAt() == null || now.isBefore(distributor.getContractEndsAt()));
         boolean transcoded = latestJob != null && latestJob.getStatus() == TranscodeJobStatus.SUCCEEDED;
         return available && underContract && transcoded;
     }

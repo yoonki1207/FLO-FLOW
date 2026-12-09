@@ -408,6 +408,16 @@ class ReleaseServiceTests {
     }
 
     @Test
+    void aTrackIsPlayableOnlyOnceItsDistributorsContractHasStarted() {
+        Release release = release(AVAILABLE_FROM, null);
+        TranscodeJob job = succeededJob(UUID.randomUUID());
+        Instant now = Instant.parse("2026-06-01T00:00:00Z");
+
+        assertThat(ReleaseService.playable(release, distributor(now.plusNanos(1), null), job, now)).isFalse();
+        assertThat(ReleaseService.playable(release, distributor(now, null), job, now)).isTrue();
+    }
+
+    @Test
     void aTrackIsPlayableOnlyOnceItsNewestTranscodeJobSucceeded() {
         Release release = release(AVAILABLE_FROM, null);
         Distributor distributor = distributor(null);
@@ -465,7 +475,11 @@ class ReleaseServiceTests {
     }
 
     private static Distributor distributor(Instant contractEndsAt) {
-        return new Distributor(DISTRIBUTOR_ID, "Distributor A", Instant.parse("2026-01-01T00:00:00Z"), contractEndsAt,
+        return distributor(Instant.parse("2026-01-01T00:00:00Z"), contractEndsAt);
+    }
+
+    private static Distributor distributor(Instant contractStartsAt, Instant contractEndsAt) {
+        return new Distributor(DISTRIBUTOR_ID, "Distributor A", contractStartsAt, contractEndsAt,
                 Instant.parse("2026-01-01T00:00:00Z"));
     }
 
