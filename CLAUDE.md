@@ -30,6 +30,7 @@ Run these from `src/transcoder`:
 - `./gradlew :api:test --tests 'io.github.yoonki1207.floflow.api.ApiApplicationTests'` runs one test class. Append `.methodName` to run one test.
 - `./gradlew :api:bootRun`, `./gradlew :worker:bootRun`, and `./gradlew :transcode-worker:bootRun` run an app against the Compose infrastructure.
 - `curl localhost:8080/actuator/health` (api), `curl localhost:8081/actuator/health` (worker), and `curl localhost:8082/actuator/health` (transcode-worker) show whether each app reaches its infrastructure.
+- `samples/ingest/deliver.sh` registers two sample distributors with a running api and sends it the sample release deliveries in that folder. It needs `ffmpeg`, `curl`, and `jq`.
 
 RabbitMQ cannot change the settings of a queue that already exists. After a change to a queue declaration, an app fails to start with `PRECONDITION_FAILED - inequivalent arg`. Delete that queue in the management UI (check it is empty first), then start the apps again; they recreate it. Every app that uses a queue declares it, and those declarations must be identical. The management UI's message counts lag by a few seconds, so use "Get messages" on a queue to see what is really there.
 

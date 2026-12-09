@@ -1,0 +1,30 @@
+{
+  "distributorReleaseId": "B-2001",
+  "icpn": "8800000000048",
+  "releaseType": "SINGLE",
+  "displayTitle": "지난 노래",
+  "displayArtistName": "가수B",
+  "labelName": "옛레이블",
+  "genre": "Folk",
+  "releaseDate": "2025-06-01",
+  "originalReleaseDate": "2019-06-01",
+  "pLine": "℗ 2019 옛레이블",
+  "validityPeriod": { "startDateTime": "2025-06-01T12:00:00+09:00", "endDateTime": null },
+  "soundRecordings": [
+    {
+      "discNumber": 1,
+      "sequenceNumber": 1,
+      "isrc": "KRB401900001",
+      "displayTitle": "지난 노래",
+      "versionTitle": null,
+      "displayArtistName": "가수B",
+      "parentalWarningType": "NOT_EXPLICIT",
+      "titleTrack": true,
+      "contributors": [
+        { "role": "LYRICIST", "name": "정작사" },
+        { "role": "COMPOSER", "name": "정작사" }
+      ],
+      "fileName": "expired-01.wav"
+    }
+  ]
+}

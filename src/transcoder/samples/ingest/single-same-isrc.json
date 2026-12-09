@@ -1,0 +1,30 @@
+{
+  "distributorReleaseId": "A-1002",
+  "icpn": "8800000000024",
+  "releaseType": "SINGLE",
+  "displayTitle": "봄날",
+  "displayArtistName": "가수A",
+  "labelName": "봄레이블",
+  "genre": "Ballad",
+  "releaseDate": "2026-02-01",
+  "originalReleaseDate": null,
+  "pLine": "℗ 2026 봄레이블",
+  "validityPeriod": { "startDateTime": "2026-02-01T18:00:00+09:00", "endDateTime": null },
+  "soundRecordings": [
+    {
+      "discNumber": 1,
+      "sequenceNumber": 1,
+      "isrc": "KRA402600001",
+      "displayTitle": "봄날",
+      "versionTitle": null,
+      "displayArtistName": "가수A",
+      "parentalWarningType": "NOT_EXPLICIT",
+      "titleTrack": true,
+      "contributors": [
+        { "role": "LYRICIST", "name": "김작사" },
+        { "role": "COMPOSER", "name": "이작곡" }
+      ],
+      "fileName": "single-01.wav"
+    }
+  ]
+}
