@@ -66,3 +66,13 @@ curl localhost:8080/api/v1/uploads/<id>
 ```
 
 Testcontainers를 쓰므로 Docker가 켜져 있어야 한다.
+
+### 고아 원본 정리 테스트 환경
+
+빈 버킷과 DB 스키마가 준비된 상태에서 API를 시작하는 수동 테스트에 쓴다. `src/transcoder`에서 실행한다.
+
+```sh
+./scripts/init-orphan-cleanup-test.sh ./gradlew :api:bootRun --args='--server.address=127.0.0.1 --server.port=0'
+```
+
+호출할 때마다 새 MinIO 버킷(`transcoder-test`), MySQL DB(`transcoder_test`), RabbitMQ를 만든다. 프로젝트의 Flyway 마이그레이션을 모두 적용한 다음 지정한 명령을 테스트 전용 접속 정보로 실행한다. 위 예시에서 API 포트는 시작 로그의 `Tomcat started on port`에서 확인한다. API 대신 `bash`를 지정하면 같은 환경에서 직접 테스트할 수 있다. 명령이 끝나거나 Ctrl+C로 중지하면 이번 실행의 컨테이너와 볼륨을 정리한다.

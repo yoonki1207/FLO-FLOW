@@ -1,0 +1,50 @@
+services:
+  mysql:
+    image: mysql:8.4
+    ports: ["127.0.0.1::3306"]
+    environment:
+      MYSQL_DATABASE: transcoder_test
+      MYSQL_USER: test_user
+      MYSQL_PASSWORD: test-password
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "--protocol=tcp", "--host=127.0.0.1", "ping", "--silent"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    command: ["server", "/data"]
+    ports: ["127.0.0.1::9000"]
+    environment:
+      MINIO_ROOT_USER: test_user
+      MINIO_ROOT_PASSWORD: test-password
+      MC_HOST_fixture: http://test_user:test-password@127.0.0.1:9000
+    healthcheck:
+      test: ["CMD", "mc", "ready", "fixture"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  rabbitmq:
+    image: rabbitmq:4-management
+    ports: ["127.0.0.1::5672"]
+    environment:
+      RABBITMQ_DEFAULT_USER: test_user
+      RABBITMQ_DEFAULT_PASS: test-password
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  flyway:
+    image: flyway/flyway:12.11.0
+    environment:
+      FLYWAY_URL: jdbc:mysql://mysql:3306/transcoder_test?allowPublicKeyRetrieval=true&useSSL=false
+      FLYWAY_USER: test_user
+      FLYWAY_PASSWORD: test-password
+      FLYWAY_LOCATIONS: filesystem:/migrations
+    volumes:
+      - ../api/src/main/resources/db/migration:/migrations:ro
