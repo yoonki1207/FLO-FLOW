@@ -23,6 +23,7 @@ import io.github.yoonki1207.floflow.api.repository.TrackCreditRepository;
 import io.github.yoonki1207.floflow.api.repository.TrackRepository;
 import io.github.yoonki1207.floflow.api.repository.UploadRepository;
 import io.github.yoonki1207.floflow.api.service.UploadService.StoredOriginal;
+import java.text.Normalizer;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -316,7 +317,7 @@ public class ReleaseService {
     private static List<MultipartFile> matchFiles(List<SoundRecording> recordings, List<MultipartFile> files) {
         Map<String, MultipartFile> filesByName = new HashMap<>();
         for (MultipartFile file : files) {
-            if (filesByName.put(file.getOriginalFilename(), file) != null) {
+            if (filesByName.put(nfc(file.getOriginalFilename()), file) != null) {
                 throw badRequest("More than one file is named " + file.getOriginalFilename() + ".");
             }
         }
@@ -326,7 +327,7 @@ public class ReleaseService {
         List<MultipartFile> trackFiles = new ArrayList<>();
         for (int i = 0; i < recordings.size(); i++) {
             String at = "soundRecordings[" + i + "].fileName";
-            String fileName = recordings.get(i).fileName();
+            String fileName = nfc(recordings.get(i).fileName());
             Integer earlier = namedBy.put(fileName, i);
             if (earlier != null) {
                 throw badRequest(at + " names " + fileName + ", which soundRecordings[" + earlier + "] already names.");
@@ -339,11 +340,21 @@ public class ReleaseService {
         }
 
         for (MultipartFile file : files) {
-            if (!namedBy.containsKey(file.getOriginalFilename())) {
+            if (!namedBy.containsKey(nfc(file.getOriginalFilename()))) {
                 throw badRequest("No soundRecordings item names the file " + file.getOriginalFilename() + ".");
             }
         }
         return trackFiles;
+    }
+
+    /**
+     * The name in NFC form, so that names are compared by how they read. Hangul can be written
+     * as whole syllables (NFC) or as separate jamo (NFD); the two look the same but are different
+     * strings. File names made on macOS are often NFD, while a name typed into the JSON is
+     * usually NFC.
+     */
+    private static String nfc(String name) {
+        return Normalizer.normalize(name, Normalizer.Form.NFC);
     }
 
     /** The check a single upload gets, with the file's name added to the reason. */

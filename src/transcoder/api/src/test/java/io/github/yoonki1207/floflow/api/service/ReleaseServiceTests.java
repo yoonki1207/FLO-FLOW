@@ -38,6 +38,7 @@ import io.github.yoonki1207.floflow.api.repository.TrackRepository;
 import io.github.yoonki1207.floflow.api.repository.UploadRepository;
 import io.github.yoonki1207.floflow.common.UploadQueues;
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
@@ -164,6 +165,18 @@ class ReleaseServiceTests {
         assertRefused(HttpStatus.BAD_REQUEST, "More than one file is named a.wav.",
                 delivery(recording(1, "a.wav")),
                 file("a.wav", WAV_CONTENT), file("a.wav", WAV_CONTENT));
+    }
+
+    @Test
+    void matchesAHangulFileNameWhicheverWayItIsWritten() {
+        // The same name as whole syllables and as separate jamo.
+        String syllables = Normalizer.normalize("봄날.wav", Normalizer.Form.NFC);
+        String jamo = Normalizer.normalize("봄날.wav", Normalizer.Form.NFD);
+
+        ReleaseResponse response = service.deliver(DISTRIBUTOR_ID, delivery(recording(1, syllables)),
+                List.of(file(jamo, WAV_CONTENT)));
+
+        assertThat(response.tracks()).hasSize(1);
     }
 
     @Test
