@@ -31,11 +31,14 @@ trap 'rm -rf "$WORK"' EXIT
 # Makes a 3-second tone under the given file name; ffmpeg picks WAV or FLAC by the extension.
 # A name with "adpcm" in it gets ADPCM audio: the file starts like any WAV, so the api accepts
 # it, but the worker accepts only PCM in a WAV and rejects it.
+# -nostdin stops ffmpeg from reading key presses from standard input. Here that input is the
+# list of file names the loop in deliver reads, and ffmpeg 6.1 and older can eat the first
+# letter of the next name.
 make_audio() {
   if [[ "$1" == *adpcm* ]]; then
-    ffmpeg -v error -y -f lavfi -i "sine=frequency=440:duration=3" -c:a adpcm_ms "$WORK/$1"
+    ffmpeg -nostdin -v error -y -f lavfi -i "sine=frequency=440:duration=3" -c:a adpcm_ms "$WORK/$1"
   else
-    ffmpeg -v error -y -f lavfi -i "sine=frequency=440:duration=3" "$WORK/$1"
+    ffmpeg -nostdin -v error -y -f lavfi -i "sine=frequency=440:duration=3" "$WORK/$1"
   fi
 }
 
