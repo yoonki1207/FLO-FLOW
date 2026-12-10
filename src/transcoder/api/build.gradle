@@ -14,6 +14,8 @@ dependencies {
     implementation 'org.flywaydb:flyway-mysql'
     implementation 'software.amazon.awssdk:s3'
     runtimeOnly 'com.mysql:mysql-connector-j'
+    // Serves the app's metrics at /actuator/prometheus in the format Prometheus reads.
+    runtimeOnly 'io.micrometer:micrometer-registry-prometheus'
 
     testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
     testImplementation 'org.springframework.boot:spring-boot-starter-validation-test'

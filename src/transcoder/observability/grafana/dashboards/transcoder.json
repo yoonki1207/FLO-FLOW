@@ -1,0 +1,117 @@
+{
+  "uid": "transcoder",
+  "title": "transcoder",
+  "description": "Apps up or down, messages waiting in each queue, how long listeners take, and api HTTP traffic.",
+  "schemaVersion": 41,
+  "version": 1,
+  "editable": true,
+  "refresh": "15s",
+  "time": { "from": "now-1h", "to": "now" },
+  "tags": ["transcoder"],
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Up",
+      "description": "1 when Prometheus could read the target on its last try, 0 when it could not.",
+      "gridPos": { "h": 4, "w": 24, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "up",
+          "legendFormat": "{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "DOWN", "color": "red" }, "1": { "text": "UP", "color": "green" } } }
+          ],
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] }
+        },
+        "overrides": []
+      },
+      "options": { "colorMode": "background", "graphMode": "none", "textMode": "value_and_name", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false } }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Messages per queue",
+      "description": "Messages in each queue, waiting or handed to a consumer and not yet acknowledged. The api takes a message off a requests dead-letter queue as soon as it arrives and marks the work FAILED, so those queues stay at 0 here; see Listener failures for failed work. A results dead-letter queue that grows means the api could not record a result.",
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum by (queue) (rabbitmq_detailed_queue_messages)",
+          "legendFormat": "{{queue}}"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["lastNotNull", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Listener time per message",
+      "description": "How long a listener took per message that succeeded, from its first try until it was done. A message that succeeded only on a retry also counts its failed tries and the waits before each retry (1, 2, 4, 8, 16 s). Messages that failed on every try are in Listener failures. For transcode-worker this covers the whole job, from reading the original to sending the result. avg: the average over each point's window, which Grafana sets from the time range ($__rate_interval, at least 1 minute). An app creates this metric on its first successful message, so the messages handled before Prometheus first reads it, such as a short test right after the app starts, are not in avg. max: the longest message; an app keeps it for about 2 minutes, and it is shown from the first message on.",
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum by (job, queue) (rate(spring_rabbitmq_listener_seconds_sum{result=\"success\"}[$__rate_interval])) / sum by (job, queue) (rate(spring_rabbitmq_listener_seconds_count{result=\"success\"}[$__rate_interval]))",
+          "legendFormat": "avg {{job}} {{queue}}"
+        },
+        {
+          "refId": "B",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "max by (job, queue) (max_over_time(spring_rabbitmq_listener_seconds_max{result=\"success\"}[$__rate_interval]))",
+          "legendFormat": "max {{job}} {{queue}}"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Listener failures since app start",
+      "description": "Messages a listener failed on, after all its retries, since its app started. A rise means a new failure. When the app restarts, its line stops and comes back at 1 on its next failure. It is a running total, not a rate, because an app creates this metric on its first failure, and a rate would not show that first one.",
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 13 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum by (job, queue) (spring_rabbitmq_listener_seconds_count{result=\"failure\"})",
+          "legendFormat": "{{job}} {{queue}}"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "api HTTP requests",
+      "description": "Requests per second the api answered, by endpoint and status code. The first request of each endpoint and status after the api starts is not counted, for the same reason as in avg above.",
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 13 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum by (method, uri, status) (rate(http_server_requests_seconds_count{job=\"api\", uri!~\"/actuator.*\"}[$__rate_interval]))",
+          "legendFormat": "{{method}} {{uri}} {{status}}"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    }
+  ]
+}

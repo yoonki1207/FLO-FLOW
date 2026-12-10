@@ -1,0 +1,11 @@
+# Grafana loads every dashboard JSON in this folder when it starts. compose.yaml mounts
+# observability/grafana/dashboards there. A dashboard changed in the web UI is not written back;
+# to keep a change, export the JSON and replace the file.
+apiVersion: 1
+
+providers:
+  - name: transcoder
+    folder: transcoder
+    type: file
+    options:
+      path: /etc/grafana/dashboards

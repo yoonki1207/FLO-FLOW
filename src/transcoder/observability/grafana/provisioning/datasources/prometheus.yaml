@@ -1,0 +1,11 @@
+# Grafana reads this when it starts and adds Prometheus as its data source, so there is nothing
+# to set up by hand. The fixed uid is what the dashboard JSON refers to.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true

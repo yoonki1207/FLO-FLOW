@@ -10,7 +10,7 @@ The repo root covers the whole FLO-FLOW effort. Each project gets its own folder
 
 The goal is a small pipeline: upload an audio file, pass a job through a queue, transcode it with FFmpeg into several AAC bitrates and HLS segments, store the results in S3, and report job status.
 
-Stack: Java 21, Spring Boot 4.2, Gradle with the Groovy DSL (use the wrapper; Gradle is not installed globally), RabbitMQ 4, MySQL 8.4, MinIO for the S3 API, Testcontainers.
+Stack: Java 21, Spring Boot 4.2, Gradle with the Groovy DSL (use the wrapper; Gradle is not installed globally), RabbitMQ 4, MySQL 8.4, MinIO for the S3 API, Testcontainers, Prometheus and Grafana for metrics.
 
 Modules:
 
@@ -25,11 +25,12 @@ Inside each app, packages are split by layer: `controller`, `listener` for queue
 
 Run these from `src/transcoder`:
 
-- `docker compose up -d --wait` starts RabbitMQ, MySQL, and MinIO. `docker compose down` stops them and keeps the data; add `-v` to delete the data too.
+- `docker compose up -d --wait` starts RabbitMQ, MySQL, MinIO, Prometheus, and Grafana. `docker compose down` stops them and keeps the data; add `-v` to delete the data too.
 - `./gradlew build` compiles everything and runs all tests. The tests use Testcontainers, so Docker must be running. `worker`, `transcode-worker`, and their tests run `ffmpeg` and `ffprobe`, so FFmpeg must be installed and on the PATH.
 - `./gradlew :api:test --tests 'io.github.yoonki1207.floflow.api.ApiApplicationTests'` runs one test class. Append `.methodName` to run one test.
 - `./gradlew :api:bootRun`, `./gradlew :worker:bootRun`, and `./gradlew :transcode-worker:bootRun` run an app against the Compose infrastructure.
 - `curl localhost:8080/actuator/health` (api), `curl localhost:8081/actuator/health` (worker), and `curl localhost:8082/actuator/health` (transcode-worker) show whether each app reaches its infrastructure.
+- Prometheus reads each app's `/actuator/prometheus` and RabbitMQ's per-queue metrics; its config and Grafana's data source and dashboards live in `observability/`. `localhost:9091/targets` shows whether Prometheus reaches each one, and Grafana at `localhost:3001` shows the dashboards.
 - `samples/ingest/deliver.sh` registers two sample distributors with a running api and sends it the sample release deliveries in that folder. It needs `ffmpeg`, `curl`, and `jq`.
 
 RabbitMQ cannot change the settings of a queue that already exists. After a change to a queue declaration, an app fails to start with `PRECONDITION_FAILED - inequivalent arg`. Delete that queue in the management UI (check it is empty first), then start the apps again; they recreate it. Every app that uses a queue declares it, and those declarations must be identical. The management UI's message counts lag by a few seconds, so use "Get messages" on a queue to see what is really there.
@@ -46,6 +47,8 @@ Local ports:
 | RabbitMQ | 5672 (AMQP), 15672 (management UI) |
 | MySQL | 3307, because a local MySQL already uses 3306 |
 | MinIO | 9000 (S3 API), 9001 (web console) |
+| Prometheus | 9091, because another local project already uses 9090 |
+| Grafana | 3001, because another local project already uses 3000 |
 
 Local accounts and passwords are throwaway defaults written in `compose.yaml` and each `application.yaml`, and listed in `env.example`. Docker Compose also reads an env file next to `compose.yaml` if the user creates one; the Secrets rules below still apply to it.
 
