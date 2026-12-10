@@ -15,5 +15,8 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    setupFiles: ['./src/test-setup.ts'],
+    // Forgets the calls a mock received in earlier tests.
+    clearMocks: true,
   },
 })

@@ -61,6 +61,7 @@ Stack: TypeScript, React 19, Vite 8, React Router 8, TanStack Query 5 for data f
 
 - `src/api/` holds the functions that call `api` and the types of its responses. The types are written by hand to match the records in `api`'s `dto` package, so change both together.
 - `src/pages/` holds one component per screen. The routes that map URLs to them are in `src/main.tsx`.
+- `src/components/` holds what several screens share, such as the frame with the menu that surrounds every screen.
 - A test sits next to the file it tests, as `<Name>.test.tsx`.
 - During development the Vite dev server forwards every `/api` request to `api` on port 8080 (`server.proxy` in `vite.config.ts`). The browser only talks to the dev server, so `api` needs no CORS setup.
 

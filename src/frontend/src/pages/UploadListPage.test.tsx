@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { expect, test, vi } from 'vitest'
 import type { Upload } from '../api/uploads.ts'
 import UploadListPage from './UploadListPage.tsx'
@@ -24,7 +25,9 @@ test('shows each upload the api returns', async () => {
 
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <UploadListPage />
+      <MemoryRouter>
+        <UploadListPage />
+      </MemoryRouter>
     </QueryClientProvider>,
   )
 
