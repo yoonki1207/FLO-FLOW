@@ -2,7 +2,7 @@
 
 오디오 파일을 받아 큐를 거쳐 FFmpeg로 변환하고 S3에 저장하는 파이프라인. 업로드, 검증, HLS 변환과 저장, 변환 결과 기록과 조회, 유통사의 앨범 전달 수신까지 구현했다.
 
-Java 21, Spring Boot 4.2, RabbitMQ 4, MySQL 8.4, MinIO(S3), FFmpeg
+Java 21, Spring Boot 4.2, RabbitMQ 4, MySQL 8.4, MinIO(S3), FFmpeg, Prometheus, Grafana
 
 ## 구조
 
@@ -80,7 +80,7 @@ curl -F 'metadata=@release.json;type=application/json' -F files=@01.wav -F files
 
 Prometheus는 15초마다 앱 3개의 `/actuator/prometheus`와 RabbitMQ의 큐별 지표를 읽는다. 앱이 꺼져 있으면 `localhost:9091/targets`에서 그 앱이 DOWN으로 보인다.
 
-중지: `docker compose down`. 데이터까지 지우려면 `-v`를 붙여 MySQL과 MinIO를 함께 지운다. MySQL만 비우면 api가 MinIO에 저장된 지 7일이 지난 원본을 주인 없는 파일로 보고 지운다.
+중지: `docker compose down`. 데이터까지 지우려면 `-v`를 붙인다. MySQL, MinIO, RabbitMQ, Prometheus, Grafana의 데이터가 모두 지워진다. MySQL만 비우면 api가 MinIO에 저장된 지 7일이 지난 원본을 주인 없는 파일로 보고 지운다.
 
 ## 테스트
 
