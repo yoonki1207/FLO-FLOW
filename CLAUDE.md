@@ -49,8 +49,27 @@ Local ports:
 | MinIO | 9000 (S3 API), 9001 (web console) |
 | Prometheus | 9091, because another local project already uses 9090 |
 | Grafana | 3001, because another local project already uses 3000 |
+| frontend (Vite dev server) | 5173 |
 
 Local accounts and passwords are throwaway defaults written in `compose.yaml` and each `application.yaml`, and listed in `env.example`. Docker Compose also reads an env file next to `compose.yaml` if the user creates one; the Secrets rules below still apply to it.
+
+### `src/frontend/`: web client for the transcoder
+
+A browser app that calls the transcoder's `api` over HTTP.
+
+Stack: TypeScript, React 19, Vite 8, React Router 8, TanStack Query 5 for data from `api`, Tailwind CSS 4, Vitest with React Testing Library, ESLint, npm. TypeScript stays on 6.0 because `typescript-eslint` does not support 7 yet. Vitest stays on 4 because Vitest 5 does not support Node 25, which is the Node installed here.
+
+- `src/api/` holds the functions that call `api` and the types of its responses. The types are written by hand to match the records in `api`'s `dto` package, so change both together.
+- `src/pages/` holds one component per screen. The routes that map URLs to them are in `src/main.tsx`.
+- A test sits next to the file it tests, as `<Name>.test.tsx`.
+- During development the Vite dev server forwards every `/api` request to `api` on port 8080 (`server.proxy` in `vite.config.ts`). The browser only talks to the dev server, so `api` needs no CORS setup.
+
+Run these from `src/frontend`:
+
+- `npm install` installs the packages. Run it after cloning and whenever `package.json` changes.
+- `npm run dev` serves the app at `localhost:5173`. Start `api` first, or every request fails.
+- `npm test` runs the tests and keeps rerunning them on changes; `npm test -- --run` runs them once.
+- `npm run lint` checks the code with ESLint. `npm run build` type-checks and writes the production bundle to `dist/`.
 
 ## Judging what can go wrong
 
