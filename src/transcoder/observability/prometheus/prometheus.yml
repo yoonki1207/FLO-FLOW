@@ -1,0 +1,33 @@
+# What Prometheus reads, and how often. Each job's name becomes the "job" label on its metrics,
+# which is how the dashboard tells the apps apart.
+
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  # The apps run on the host (from Gradle or the IDE), not in Compose. host.docker.internal is
+  # how a container reaches the host on Docker Desktop.
+  - job_name: api
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["host.docker.internal:8080"]
+
+  - job_name: worker
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["host.docker.internal:8081"]
+
+  - job_name: transcode-worker
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["host.docker.internal:8082"]
+
+  # RabbitMQ's built-in Prometheus plugin. The default /metrics path adds up all queues, so this
+  # reads the per-queue path instead: messages waiting in each queue (dead-letter queues
+  # included) and how many consumers each queue has.
+  - job_name: rabbitmq
+    metrics_path: /metrics/detailed
+    params:
+      family: [queue_coarse_metrics, queue_consumer_count]
+    static_configs:
+      - targets: ["rabbitmq:15692"]

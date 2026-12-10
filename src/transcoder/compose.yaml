@@ -1,4 +1,5 @@
-# Local infrastructure for the transcoder project: RabbitMQ, MySQL, and MinIO.
+# Local infrastructure for the transcoder project: RabbitMQ, MySQL, and MinIO, plus
+# Prometheus and Grafana to watch them and the apps.
 # The api and worker apps run from the IDE or Gradle for now.
 #
 # Values after ":-" are local-only defaults, not real secrets. The same
@@ -62,7 +63,35 @@ services:
       timeout: 5s
       retries: 10
 
+  # Reads the apps' and RabbitMQ's metrics every 15 seconds and stores them.
+  # observability/prometheus/prometheus.yml says what it reads.
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    ports:
+      # Host port 9091, because another local project already uses 9090.
+      - "9091:9090"
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+
+  # Shows what Prometheus stored as dashboards. The data source and the dashboard come from
+  # observability/grafana, so they are there on first start.
+  grafana:
+    image: grafana/grafana:13.3.2
+    ports:
+      # Host port 3001, because another local project already uses 3000.
+      - "3001:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-transcoder}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-transcoder-local}
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+
 volumes:
   rabbitmq-data:
   mysql-data:
   minio-data:
+  prometheus-data:
+  grafana-data:

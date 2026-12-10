@@ -29,6 +29,7 @@ api ← RabbitMQ ← transcode-worker  변환 결과 (실패는 DLQ로)
 - [x] AAC 변환 (64/128/256kbps)과 HLS 세그먼트, S3 저장 (transcode-worker)
 - [x] 변환 결과 기록과 조회 (api)
 - [x] 유통사의 앨범 전달 수신 (앨범 정보 JSON + 곡별 음원을 요청 하나로)과 곡별 재생 가능 여부 조회
+- [x] 지표 수집과 대시보드 (Prometheus, Grafana)
 
 ## 실행
 
@@ -75,7 +76,9 @@ curl -F 'metadata=@release.json;type=application/json' -F files=@01.wav -F files
 
 곡마다 위 업로드와 같은 검증과 변환을 거친다. `tracks[].playable`은 저장하지 않고 조회할 때 계산한다: 지금이 앨범의 공개 기간(`validityPeriod`) 안이고, 유통사의 계약 기간 안이고, 그 곡의 변환이 `SUCCEEDED`일 때 `true`다.
 
-관리 화면: RabbitMQ `localhost:15672`, MinIO `localhost:9001`. 계정은 `env.example`에 있다.
+관리 화면: RabbitMQ `localhost:15672`, MinIO `localhost:9001`, Grafana `localhost:3001`(transcoder 대시보드), Prometheus `localhost:9091`. 계정은 `env.example`에 있다.
+
+Prometheus는 15초마다 앱 3개의 `/actuator/prometheus`와 RabbitMQ의 큐별 지표를 읽는다. 앱이 꺼져 있으면 `localhost:9091/targets`에서 그 앱이 DOWN으로 보인다.
 
 중지: `docker compose down`. 데이터까지 지우려면 `-v`를 붙여 MySQL과 MinIO를 함께 지운다. MySQL만 비우면 api가 MinIO에 저장된 지 7일이 지난 원본을 주인 없는 파일로 보고 지운다.
 
