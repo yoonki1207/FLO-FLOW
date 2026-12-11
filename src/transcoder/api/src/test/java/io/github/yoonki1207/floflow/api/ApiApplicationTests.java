@@ -768,6 +768,21 @@ class ApiApplicationTests {
     }
 
     @Test
+    void readsABatchIdWhoseCharactersTheStorageEncodesInItsEvent() throws Exception {
+        String distributorId = registerDistributor();
+        // The event carries the key URL-encoded: a space as "+", a "+" as "%2B", Korean as bytes.
+        String batchId = "batch 1+2 한글-" + UUID.randomUUID();
+
+        drop(distributorId + "/" + batchId + "/BatchComplete.json",
+                "{\"releases\": []}".getBytes(StandardCharsets.UTF_8));
+
+        // Under its own name, not under the encoded one.
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
+                assertThat(batchesNamed(batchId)).singleElement().satisfies(listed -> assertThat(listed)
+                        .containsEntry("status", "REJECTED")));
+    }
+
+    @Test
     void failsABatchReleaseWhoseRequestTheApiGaveUpOn() throws Exception {
         UUID distributorId = UUID.fromString(registerDistributor());
         // A batch with one release that waits. Its request is never sent, so nothing takes it in.

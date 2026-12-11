@@ -107,9 +107,11 @@ ingest:
   # A file in that bucket is deleted this many days after its upload, whether its batch was
   # taken in or not. The originals of accepted tracks are copies in the other bucket.
   retention-days: 30
-  # MinIO's name for where it sends that bucket's events: the place called INGEST, which the
-  # MINIO_NOTIFY_AMQP_* settings in compose.yaml define.
-  events-target-arn: arn:minio:sqs::INGEST:amqp
+  # Where the storage sends that bucket's events. Locally this is MinIO's name for the place
+  # called INGEST, which the MINIO_NOTIFY_AMQP_* settings in compose.yaml define. On AWS it is the
+  # ARN of the SQS queue the deployment creates, and INGEST_EVENTS_QUEUE_URL (the setting
+  # ingest.events-queue-url) is that queue's URL, which turns on IngestBucketEventSqsListener.
+  events-target-arn: ${INGEST_EVENTS_TARGET_ARN:arn:minio:sqs::INGEST:amqp}
   # The largest audio file accepted, the same as for a file sent over HTTP.
   max-file-size: 1GB
 
