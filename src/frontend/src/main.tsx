@@ -5,6 +5,8 @@ import { createBrowserRouter } from 'react-router'
 import { RouterProvider } from 'react-router/dom'
 import AppLayout from './components/AppLayout.tsx'
 import './index.css'
+import IngestBatchDetailPage from './pages/IngestBatchDetailPage.tsx'
+import IngestBatchListPage from './pages/IngestBatchListPage.tsx'
 import UploadDetailPage from './pages/UploadDetailPage.tsx'
 import UploadListPage from './pages/UploadListPage.tsx'
 import UploadPage from './pages/UploadPage.tsx'
@@ -19,6 +21,8 @@ const router = createBrowserRouter([
       { path: '/', element: <UploadListPage /> },
       { path: '/upload', element: <UploadPage /> },
       { path: '/uploads/:id', element: <UploadDetailPage /> },
+      { path: '/ingest-batches', element: <IngestBatchListPage /> },
+      { path: '/ingest-batches/:id', element: <IngestBatchDetailPage /> },
     ],
   },
 ])
