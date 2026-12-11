@@ -2,7 +2,7 @@
 
 오디오 파일을 받아 큐를 거쳐 FFmpeg로 변환하고 S3에 저장하는 파이프라인. 업로드, 검증, HLS 변환과 저장, 변환 결과 기록과 조회, 유통사의 앨범 전달 수신(HTTP 요청, 그리고 유통사가 S3에 직접 올린 배치)까지 구현했다.
 
-Java 21, Spring Boot 4.2, RabbitMQ 4, MySQL 8.4, MinIO(S3), FFmpeg, Prometheus, Grafana
+Java 21, Spring Boot 4.2, RabbitMQ 4, MySQL 8.4, MinIO(S3), FFmpeg, Prometheus, Grafana. AWS 배포: EKS Auto Mode, RDS, S3, SQS, ECR, Terraform
 
 ## 구조
 
@@ -36,6 +36,7 @@ api → S3                            음원을 originals/로 복사(S3 안에�
 - [x] 유통사의 앨범 전달 수신 (앨범 정보 JSON + 곡별 음원을 요청 하나로)과 곡별 재생 가능 여부 조회
 - [x] 유통사가 S3에 올린 배치 수신 (버킷 알림, S3 안에서 복사, 결과 파일, 유통사별 계정, 30일 뒤 자동 삭제)
 - [x] 지표 수집과 대시보드 (Prometheus, Grafana)
+- [x] AWS 배포 (EKS, Terraform). 지표 수집은 아직 로컬에만 있다
 
 ## 실행
 
@@ -117,6 +118,38 @@ scripts/add-distributor-account.sh <유통사 id>
 Prometheus는 15초마다 앱 3개의 `/actuator/prometheus`와 RabbitMQ의 큐별 지표를 읽는다. 앱이 꺼져 있으면 `localhost:9091/targets`에서 그 앱이 DOWN으로 보인다.
 
 중지: `docker compose down`. 데이터까지 지우려면 `-v`를 붙인다. MySQL, MinIO, RabbitMQ, Prometheus, Grafana의 데이터가 모두 지워진다. MySQL만 비우면 api가 MinIO에 저장된 지 7일이 지난 원본을 주인 없는 파일로 보고 지운다.
+
+## AWS(EKS)에 올리기
+
+```
+인터넷 → ALB ─ /api → api ─→ RDS (MySQL 8.4)
+             └ /    → frontend (nginx)
+api, worker, transcode-worker ↔ RabbitMQ (클러스터 안, EBS 디스크)
+api, worker, transcode-worker → S3 (media 버킷: originals/, hls/)
+유통사 → S3 (ingest 버킷) → SQS → api
+```
+
+- EKS Auto Mode 클러스터 하나에 앱 4개와 RabbitMQ가 돈다. 노드는 Graviton(arm64)이다.
+- 로컬의 MinIO 대신 S3를 쓴다. S3는 RabbitMQ로 버킷 알림을 보내지 못해서 SQS로 보내고, api의 `IngestBucketEventSqsListener`가 받는다.
+- 앱은 S3·SQS 접근에 고정 키를 쓰지 않는다. 앱마다 IAM 역할이 있고 EKS Pod Identity가 파드에 임시 자격 증명을 준다(`deploy/terraform/iam.tf`).
+- ALB와 클러스터 API는 `up.sh`를 실행한 컴퓨터의 IP에서만 접근할 수 있다. api에 로그인이 없어서다.
+
+필요: AWS CLI(`aws login`으로 로그인), Terraform 1.15 이상, Docker, kubectl, envsubst
+
+```sh
+deploy/up.sh                      # 자원 만들기·이미지 빌드와 push·배포. 끝에 접속 주소를 출력한다
+KUBECONFIG=deploy/kubeconfig kubectl -n transcoder get pods
+API=http://<ALB 주소> samples/ingest/deliver.sh
+STORAGE=aws API=http://<ALB 주소> samples/ingest/drop.sh
+deploy/down.sh                    # 전부 지운다
+```
+
+- 자원이 있는 동안 시간당 요금이 나온다(EKS 클러스터, 노드, RDS, NAT 게이트웨이, ALB). 다 쓰면 `deploy/down.sh`로 지운다.
+- `deploy/down.sh`는 무엇을 지울지 보여 주고, 아무것도 지우기 전에 한 번 묻는다. `-auto-approve`를 주면 묻지 않는다.
+- 비밀번호(RDS, RabbitMQ)는 Terraform이 만들어 클러스터의 Secret에 바로 넣는다. `deploy/terraform/terraform.tfstate`에도 들어 있으므로 이 파일은 git에 넣지 않는다.
+- 그래서 Terraform이 만든 자원의 기록(`terraform.tfstate`)은 `up.sh`를 실행한 폴더에만 있다. `down.sh`는 그 폴더에서 실행하고, 그 폴더(worktree)를 지우기 전에 실행한다. 기록이 없으면 `down.sh`는 아무것도 지우지 않고 멈추고, 자원은 AWS 콘솔에서 손으로 지워야 한다.
+- IP가 바뀌면 `deploy/up.sh`를 다시 실행한다. 바뀐 IP로 허용 목록을 고친다.
+- 유통사 계정은 IAM 사용자다: `scripts/add-distributor-account-aws.sh <유통사 id>`. 접근 키와 비밀 키가 한 줄로 한 번 출력된다. `deploy/down.sh`가 지운다.
 
 ## 테스트
 

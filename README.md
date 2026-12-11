@@ -27,7 +27,8 @@ FLO-FLOW/
         ├── common/             앱끼리 공유하는 큐 이름과 메시지 타입
         ├── observability/      Prometheus 수집 설정, Grafana 데이터 소스와 대시보드
         ├── samples/ingest/     견본 유통사와 견본 전달을 보내는 스크립트
-        ├── scripts/            유통사별 MinIO 계정 생성 등 운영 스크립트
+        ├── scripts/            유통사별 계정 생성(MinIO, AWS IAM) 등 운영 스크립트
+        ├── deploy/             AWS 배포. Terraform, 쿠버네티스 파일, up.sh와 down.sh
         ├── compose.yaml        로컬 인프라 (RabbitMQ, MySQL, MinIO, Prometheus, Grafana)
         └── env.example         환경 변수 템플릿
 ```
@@ -56,6 +57,8 @@ Test           JUnit 6.1
                React Testing Library 16.3
                ESLint 10.16
 Infra          Docker Compose 5.5
+AWS            EKS 1.37 (Auto Mode), RDS (MySQL 8.4), S3, SQS, ECR
+               Terraform 1.17
 ```
 
 ## 환경 설정
@@ -70,6 +73,7 @@ Infra          Docker Compose 5.5
 | FFmpeg            | `ffmpeg`, `ffprobe`가 PATH에 있어야 한다 | worker, transcode-worker와 그 테스트                                     |
 | Node.js, npm      | 25                                | frontend                                                            |
 | curl, jq, openssl |                                   | `samples/ingest/`의 견본 스크립트                                          |
+| AWS CLI, Terraform, kubectl, envsubst | Terraform 1.15 이상 | AWS 배포(`deploy/up.sh`, `deploy/down.sh`)만. 로컬 개발에는 필요 없다 |
 
 
 ### env.example
@@ -108,6 +112,14 @@ cp env.example .env   # Docker Compose가 compose.yaml 옆의 .env를 알아서 
 | `S3_REGION`                      | `us-east-1`                              | api, worker, transcode-worker |
 | `S3_BUCKET`                      | `transcoder`                             | api, worker, transcode-worker |
 | `S3_INGEST_BUCKET`               | `ingest`                                 | api                           |
+| `INGEST_EVENTS_TARGET_ARN`       | `arn:minio:sqs::INGEST:amqp`             | api                           |
+| `INGEST_EVENTS_QUEUE_URL`        | 없음                                       | api                           |
+
+AWS 배포에서는 `deploy/up.sh`가 이 값들을 쿠버네티스 ConfigMap으로 넣는다. 그 밖에 다음이 로컬과 다르다.
+
+- `S3_ACCESS_KEY`, `S3_SECRET_KEY`를 비워 둔다. 키가 비어 있으면 앱은 EKS Pod Identity가 파드에 주는 임시 자격 증명으로 S3에 접속한다.
+- `INGEST_EVENTS_TARGET_ARN`은 `ingest` 버킷 알림을 보낼 SQS 큐의 ARN이다. S3는 RabbitMQ로 알림을 보내지 못한다.
+- `INGEST_EVENTS_QUEUE_URL`을 설정하면 api가 그 SQS 큐에서 알림을 받는다. 로컬에서는 설정하지 않는다.
 
 
 ## 실행 방법
@@ -177,7 +189,19 @@ cd src/frontend && npm run lint        # 프론트엔드 린트
 
 ### EKS 배포
 
-아직 구성하지 않았다. 앱의 컨테이너 이미지(Dockerfile)와 쿠버네티스 매니페스트가 없다. 앱은 위 [앱만 읽는 변수](#envexample)로 RabbitMQ, MySQL, S3 주소를 바꿀 수 있다.
+서울 리전(`ap-northeast-2`)의 EKS Auto Mode 클러스터 하나에 앱 4개(api, worker, transcode-worker, frontend)와 RabbitMQ를 올린다. MySQL은 RDS, 저장소는 S3를 쓴다. `src/transcoder`에서 실행한다. AWS CLI는 `aws login`으로 로그인되어 있어야 한다.
+
+```sh
+deploy/up.sh     # 자원 만들기, 이미지 빌드와 push, 배포. 끝에 접속 주소(ALB)를 출력한다
+KUBECONFIG=deploy/kubeconfig kubectl -n transcoder get pods
+deploy/down.sh   # 전부 지운다
+```
+
+- 자원이 있는 동안 시간당 요금이 나온다. 다 쓰면 `deploy/down.sh`로 지운다.
+- `down.sh`는 `up.sh`를 실행한 폴더(worktree)에서 실행한다. Terraform이 만든 자원의 기록(`deploy/terraform/terraform.tfstate`)이 git에 없고 그 폴더에만 있다.
+- 접속 주소와 클러스터 API는 `up.sh`를 실행한 컴퓨터의 IP에서만 열린다. api에 로그인이 없어서다.
+
+구성도, 견본 스크립트를 AWS에 실행하는 방법, 유통사 IAM 계정은 [src/transcoder/README.md](src/transcoder/README.md#awseks에-올리기)에 있다.
 
 ## 테스트 결과
 
