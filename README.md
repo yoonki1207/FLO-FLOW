@@ -10,7 +10,8 @@
 
 ## 아키텍처
 
-- 아키텍처 draw.io로 그린 그림
+<img width="671" height="417" alt="Screenshot 2026-12-12 at 2 06 31 AM" src="https://github.com/user-attachments/assets/0d3ee78a-33b0-4373-a272-e6eadc44e53f" />
+
 
 ### 디렉토리 구조
 
