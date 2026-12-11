@@ -1,7 +1,11 @@
 package io.github.yoonki1207.floflow.api.config;
 
+import io.github.yoonki1207.floflow.common.IngestQueues;
 import io.github.yoonki1207.floflow.common.TranscodeQueues;
 import io.github.yoonki1207.floflow.common.UploadQueues;
+import org.springframework.amqp.core.Binding;
+import org.springframework.amqp.core.BindingBuilder;
+import org.springframework.amqp.core.FanoutExchange;
 import org.springframework.amqp.core.Queue;
 import org.springframework.amqp.core.QueueBuilder;
 import org.springframework.amqp.support.converter.JacksonJsonMessageConverter;
@@ -60,6 +64,43 @@ public class RabbitConfig {
     @Bean
     Queue transcodeResultsDeadLetterQueue() {
         return QueueBuilder.durable(TranscodeQueues.RESULTS_DLQ).build();
+    }
+
+    // The ingest queues are used by the api alone. MinIO publishes bucket events to an exchange
+    // with a name, not to a queue, so that exchange and a binding are declared here too. MinIO
+    // also declares the exchange, each time it publishes, as a durable fanout exchange (the
+    // MINIO_NOTIFY_AMQP_* settings in compose.yaml). FanoutExchange's defaults are the same, and
+    // they have to stay the same: RabbitMQ refuses a second declaration that differs.
+
+    @Bean
+    FanoutExchange bucketEventsExchange() {
+        return new FanoutExchange(IngestQueues.BUCKET_EVENTS);
+    }
+
+    @Bean
+    Queue bucketEventsQueue() {
+        return withDeadLetterQueue(IngestQueues.BUCKET_EVENTS, IngestQueues.BUCKET_EVENTS_DLQ);
+    }
+
+    @Bean
+    Queue bucketEventsDeadLetterQueue() {
+        return QueueBuilder.durable(IngestQueues.BUCKET_EVENTS_DLQ).build();
+    }
+
+    /** A fanout exchange hands every message to every queue bound to it; this is the one queue. */
+    @Bean
+    Binding bucketEventsBinding() {
+        return BindingBuilder.bind(bucketEventsQueue()).to(bucketEventsExchange());
+    }
+
+    @Bean
+    Queue ingestReleaseRequestsQueue() {
+        return withDeadLetterQueue(IngestQueues.RELEASE_REQUESTS, IngestQueues.RELEASE_REQUESTS_DLQ);
+    }
+
+    @Bean
+    Queue ingestReleaseRequestsDeadLetterQueue() {
+        return QueueBuilder.durable(IngestQueues.RELEASE_REQUESTS_DLQ).build();
     }
 
     /** Sends and reads message bodies as JSON instead of Java's own binary format. */

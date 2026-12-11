@@ -14,9 +14,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.jayway.jsonpath.JsonPath;
+import io.github.yoonki1207.floflow.api.config.IngestProperties;
 import io.github.yoonki1207.floflow.api.config.S3Properties;
 import io.github.yoonki1207.floflow.api.domain.AudioFormat;
 import io.github.yoonki1207.floflow.api.domain.CreditRole;
+import io.github.yoonki1207.floflow.api.domain.IngestBatch;
+import io.github.yoonki1207.floflow.api.domain.IngestBatchRelease;
 import io.github.yoonki1207.floflow.api.domain.OutboxMessage;
 import io.github.yoonki1207.floflow.api.domain.Release;
 import io.github.yoonki1207.floflow.api.domain.Track;
@@ -26,6 +29,8 @@ import io.github.yoonki1207.floflow.api.domain.TranscodeJobStatus;
 import io.github.yoonki1207.floflow.api.domain.Upload;
 import io.github.yoonki1207.floflow.api.domain.UploadStatus;
 import io.github.yoonki1207.floflow.api.repository.DistributorRepository;
+import io.github.yoonki1207.floflow.api.repository.IngestBatchReleaseRepository;
+import io.github.yoonki1207.floflow.api.repository.IngestBatchRepository;
 import io.github.yoonki1207.floflow.api.repository.OutboxMessageRepository;
 import io.github.yoonki1207.floflow.api.repository.ReleaseRepository;
 import io.github.yoonki1207.floflow.api.repository.TrackCreditRepository;
@@ -38,8 +43,11 @@ import io.github.yoonki1207.floflow.api.service.OutboxRelay;
 import io.github.yoonki1207.floflow.api.service.OutboxService;
 import io.github.yoonki1207.floflow.api.service.PendingUploadTimeout;
 import io.github.yoonki1207.floflow.api.service.RejectedOriginalCleanup;
+import io.github.yoonki1207.floflow.api.service.ReleaseService;
 import io.github.yoonki1207.floflow.api.service.TranscodeJobService;
 import io.github.yoonki1207.floflow.api.service.UploadService;
+import io.github.yoonki1207.floflow.common.IngestQueues;
+import io.github.yoonki1207.floflow.common.IngestReleaseRequest;
 import io.github.yoonki1207.floflow.common.TranscodeQueues;
 import io.github.yoonki1207.floflow.common.TranscodeRequest;
 import io.github.yoonki1207.floflow.common.TranscodeResult;
@@ -52,6 +60,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
@@ -71,6 +80,7 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.IllegalTransactionStateException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.ExpirationStatus;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 
 /**
@@ -141,6 +151,18 @@ class ApiApplicationTests {
 
     @Autowired
     TrackCreditRepository trackCreditRepository;
+
+    @Autowired
+    ReleaseService releaseService;
+
+    @Autowired
+    IngestProperties ingestProperties;
+
+    @Autowired
+    IngestBatchRepository ingestBatchRepository;
+
+    @Autowired
+    IngestBatchReleaseRepository ingestBatchReleaseRepository;
 
     @Test
     void contextLoads() {
@@ -618,6 +640,179 @@ class ApiApplicationTests {
                 .isInstanceOf(IllegalTransactionStateException.class);
     }
 
+    @Test
+    void refusesToRecordAReleaseOutsideATransaction() {
+        // The refusal comes before the method runs, so what is passed does not matter.
+        assertThatThrownBy(() -> releaseService.record(UUID.randomUUID(), null, List.of()))
+                .isInstanceOf(IllegalTransactionStateException.class);
+    }
+
+    @Test
+    void preparesTheIngestBucketOnStartup() {
+        String bucket = ingestProperties.bucket();
+
+        assertThat(s3Client.getBucketLifecycleConfiguration(request -> request.bucket(bucket)).rules())
+                .singleElement().satisfies(rule -> {
+                    assertThat(rule.status()).isEqualTo(ExpirationStatus.ENABLED);
+                    assertThat(rule.expiration().days()).isEqualTo(30);
+                });
+        assertThat(s3Client.getBucketNotificationConfiguration(request -> request.bucket(bucket))
+                .queueConfigurations())
+                .singleElement().satisfies(reported -> {
+                    assertThat(reported.queueArn()).isEqualTo("arn:minio:sqs::INGEST:amqp");
+                    assertThat(reported.eventsAsStrings()).containsExactly("s3:ObjectCreated:*");
+                    assertThat(reported.filter().key().filterRules()).singleElement().satisfies(rule -> {
+                        assertThat(rule.nameAsString()).isEqualToIgnoringCase("suffix");
+                        assertThat(rule.value()).isEqualTo("/BatchComplete.json");
+                    });
+                });
+    }
+
+    @Test
+    void takesInABatchADistributorUploadedToTheIngestBucket() throws Exception {
+        String distributorId = registerDistributor();
+        String batchId = "batch-" + UUID.randomUUID();
+        String batch = distributorId + "/" + batchId + "/";
+        byte[] signal = """
+                {"releases": ["complete", "one-file-short"]}""".getBytes(StandardCharsets.UTF_8);
+        drop(batch + "complete/release.json", description("B-2001"));
+        drop(batch + "complete/resources/01-bomnal.flac", FLAC);
+        drop(batch + "complete/resources/02-bomnal-inst.wav", WAV);
+        drop(batch + "one-file-short/release.json", description("B-2002"));
+        drop(batch + "one-file-short/resources/01-bomnal.flac", FLAC);
+        // The signal file goes last. MinIO reports it to RabbitMQ, and the api takes it from there:
+        // nothing in this test calls the api to say that a batch is waiting.
+        drop(batch + "BatchComplete.json", signal);
+
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
+                assertThat(batchesNamed(batchId)).singleElement().satisfies(listed -> assertThat(listed)
+                        .containsEntry("distributorId", distributorId)
+                        .containsEntry("status", "DONE")
+                        .containsEntry("pending", 0)
+                        .containsEntry("accepted", 1)
+                        .containsEntry("rejected", 1)
+                        .containsEntry("failed", 0)));
+
+        String id = (String) batchesNamed(batchId).get(0).get("id");
+        String shown = mockMvc.perform(get("/api/v1/ingest-batches/" + id))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.releases[*].folder", contains("complete", "one-file-short")))
+                .andExpect(jsonPath("$.releases[0].status").value("ACCEPTED"))
+                .andExpect(jsonPath("$.releases[1].status").value("REJECTED"))
+                .andExpect(jsonPath("$.releases[1].releaseId").isEmpty())
+                .andExpect(jsonPath("$.releases[1].reason").value(
+                        "soundRecordings[1].fileName names 02-bomnal-inst.wav, but no file with that name was sent."))
+                .andReturn().getResponse().getContentAsString();
+        String releaseId = JsonPath.read(shown, "$.releases[0].releaseId");
+
+        // The folder became a release like one delivered over HTTP: rows, PENDING uploads, and
+        // a request for the worker to check each file.
+        String release = mockMvc.perform(get("/api/v1/releases/" + releaseId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.distributorReleaseId").value("B-2001"))
+                .andExpect(jsonPath("$.tracks[*].upload.filename", contains("01-bomnal.flac", "02-bomnal-inst.wav")))
+                .andExpect(jsonPath("$.tracks[*].upload.status", contains("PENDING", "PENDING")))
+                .andReturn().getResponse().getContentAsString();
+        String flacUploadId = JsonPath.read(release, "$.tracks[0].upload.id");
+        // The original is a copy the storage made in the api's own bucket, byte for byte.
+        assertThat(s3Client.getObjectAsBytes(request -> request
+                        .bucket(s3Properties.bucket())
+                        .key("originals/" + flacUploadId + ".flac"))
+                .asByteArray()).isEqualTo(FLAC);
+        assertThat(awaitRequestFor(UUID.fromString(flacUploadId)).objectKey())
+                .isEqualTo("originals/" + flacUploadId + ".flac");
+
+        // The distributor reads the result from a file in the batch's own folder.
+        String ack = s3Client.getObjectAsBytes(request -> request
+                        .bucket(ingestProperties.bucket())
+                        .key(batch + "Ack.json"))
+                .asUtf8String();
+        assertThat(JsonPath.<String>read(ack, "$.batchId")).isEqualTo(batchId);
+        assertThat(JsonPath.<String>read(ack, "$.status")).isEqualTo("DONE");
+        assertThat(JsonPath.<List<String>>read(ack, "$.releases[*].status")).containsExactly("ACCEPTED", "REJECTED");
+
+        // The distributor adds the missing file and uploads the signal file again. The folder
+        // that was refused is looked at again; the one that was taken in is left as it is.
+        drop(batch + "one-file-short/resources/02-bomnal-inst.wav", WAV);
+        drop(batch + "BatchComplete.json", signal);
+
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
+                assertThat(batchesNamed(batchId)).singleElement().satisfies(listed -> assertThat(listed)
+                        .containsEntry("status", "DONE")
+                        .containsEntry("accepted", 2)
+                        .containsEntry("rejected", 0)));
+        mockMvc.perform(get("/api/v1/ingest-batches/" + id))
+                .andExpect(jsonPath("$.releases[0].releaseId").value(releaseId))
+                .andExpect(jsonPath("$.releases[1].status").value("ACCEPTED"))
+                .andExpect(jsonPath("$.releases[1].reason").isEmpty());
+    }
+
+    @Test
+    void rejectsABatchWhoseSignalFileListsNoReleases() throws Exception {
+        String distributorId = registerDistributor();
+        String batchId = "batch-" + UUID.randomUUID();
+        String batch = distributorId + "/" + batchId + "/";
+
+        drop(batch + "BatchComplete.json", "{\"releases\": []}".getBytes(StandardCharsets.UTF_8));
+
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
+                assertThat(batchesNamed(batchId)).singleElement().satisfies(listed -> assertThat(listed)
+                        .containsEntry("status", "REJECTED")
+                        .containsEntry("reason", "releases must have at least one item.")));
+        String ack = s3Client.getObjectAsBytes(request -> request
+                        .bucket(ingestProperties.bucket())
+                        .key(batch + "Ack.json"))
+                .asUtf8String();
+        assertThat(JsonPath.<String>read(ack, "$.status")).isEqualTo("REJECTED");
+        assertThat(JsonPath.<String>read(ack, "$.reason")).isEqualTo("releases must have at least one item.");
+    }
+
+    @Test
+    void failsABatchReleaseWhoseRequestTheApiGaveUpOn() throws Exception {
+        UUID distributorId = UUID.fromString(registerDistributor());
+        // A batch with one release that waits. Its request is never sent, so nothing takes it in.
+        IngestBatch batch = ingestBatchRepository.save(
+                new IngestBatch(UUID.randomUUID(), distributorId, "batch-" + UUID.randomUUID(), Instant.now()));
+        IngestBatchRelease release = ingestBatchReleaseRepository.save(
+                new IngestBatchRelease(UUID.randomUUID(), batch.getId(), "album"));
+
+        // What RabbitMQ does when the listener's retries run out: the request lands in the
+        // dead-letter queue.
+        rabbitTemplate.convertAndSend(IngestQueues.RELEASE_REQUESTS_DLQ, new IngestReleaseRequest(release.getId()));
+
+        // Nothing waits any more, so the batch is finished as well, with the failure in its result.
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                mockMvc.perform(get("/api/v1/ingest-batches/" + batch.getId()))
+                        .andExpect(jsonPath("$.status").value("DONE"))
+                        .andExpect(jsonPath("$.releases[0].status").value("FAILED"))
+                        .andExpect(jsonPath("$.releases[0].reason").value("The service could not take this "
+                                + "release in. Upload the signal file again to have it tried again.")));
+        String ack = s3Client.getObjectAsBytes(request -> request
+                        .bucket(ingestProperties.bucket())
+                        .key(distributorId + "/" + batch.getBatchId() + "/Ack.json"))
+                .asUtf8String();
+        assertThat(JsonPath.<List<String>>read(ack, "$.releases[*].status")).containsExactly("FAILED");
+    }
+
+    @Test
+    void keepsNamesApartThatDifferOnlyByASpaceAtTheEnd() throws Exception {
+        UUID distributorId = UUID.fromString(registerDistributor());
+        String batchId = "batch-" + UUID.randomUUID();
+        // The storage keeps "batch/" and "batch /" as two folders, so they are two batches here,
+        // and "album" and "album " are two folders of one batch.
+        IngestBatch batch = ingestBatchRepository.save(
+                new IngestBatch(UUID.randomUUID(), distributorId, batchId, Instant.now()));
+        IngestBatch spaced = ingestBatchRepository.save(
+                new IngestBatch(UUID.randomUUID(), distributorId, batchId + " ", Instant.now()));
+        ingestBatchReleaseRepository.save(new IngestBatchRelease(UUID.randomUUID(), batch.getId(), "album"));
+        ingestBatchReleaseRepository.save(new IngestBatchRelease(UUID.randomUUID(), batch.getId(), "album "));
+
+        assertThat(ingestBatchRepository.findByDistributorIdAndBatchId(distributorId, batchId + " "))
+                .hasValueSatisfying(found -> assertThat(found.getId()).isEqualTo(spaced.getId()));
+        assertThat(ingestBatchReleaseRepository.findByIngestBatchIdOrderByFolderAsc(batch.getId()))
+                .extracting(IngestBatchRelease::getFolder).containsExactly("album", "album ");
+    }
+
     /** Registers a distributor whose contract has no end, under a name no other test uses. */
     private String registerDistributor() throws Exception {
         String body = mockMvc.perform(post("/api/v1/distributors")
@@ -632,7 +827,18 @@ class ApiApplicationTests {
 
     /** Delivers a single with two tracks, a FLAC and a WAV, whose availability began in the past. */
     private ResultActions deliver(String distributorId, String distributorReleaseId) throws Exception {
-        String metadata = """
+        return mockMvc.perform(multipart("/api/v1/distributors/" + distributorId + "/releases")
+                .file(new MockMultipartFile("metadata", "", "application/json", description(distributorReleaseId)))
+                .file(new MockMultipartFile("files", "01-bomnal.flac", null, FLAC))
+                .file(new MockMultipartFile("files", "02-bomnal-inst.wav", null, WAV)));
+    }
+
+    /**
+     * The description of that single. It is the metadata part of an HTTP delivery and the
+     * release.json of a release folder in an uploaded batch alike.
+     */
+    private static byte[] description(String distributorReleaseId) {
+        return """
                 {
                   "distributorReleaseId": "%s",
                   "icpn": "8800000000017",
@@ -665,11 +871,21 @@ class ApiApplicationTests {
                     }
                   ]
                 }
-                """.formatted(distributorReleaseId);
-        return mockMvc.perform(multipart("/api/v1/distributors/" + distributorId + "/releases")
-                .file(new MockMultipartFile("metadata", "", "application/json", metadata.getBytes(StandardCharsets.UTF_8)))
-                .file(new MockMultipartFile("files", "01-bomnal.flac", null, FLAC))
-                .file(new MockMultipartFile("files", "02-bomnal-inst.wav", null, WAV)));
+                """.formatted(distributorReleaseId).getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** Uploads a file to the ingest bucket, as a distributor does. */
+    private void drop(String key, byte[] content) {
+        s3Client.putObject(request -> request.bucket(ingestProperties.bucket()).key(key),
+                RequestBody.fromBytes(content));
+    }
+
+    /** The batches the api lists under this batch id. Each test makes up its own batch id. */
+    private List<Map<String, Object>> batchesNamed(String batchId) throws Exception {
+        String body = mockMvc.perform(get("/api/v1/ingest-batches"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        return JsonPath.read(body, "$[?(@.batchId == '" + batchId + "')]");
     }
 
     /** Stores an original and saves its row straight to the database, with the given age and status. */

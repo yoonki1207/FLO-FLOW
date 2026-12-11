@@ -99,6 +99,20 @@ storage:
     secret-key: ${S3_SECRET_KEY:transcoder-local}
     bucket: ${S3_BUCKET:transcoder}
 
+# Batches that distributors upload to storage themselves, instead of sending them over HTTP.
+ingest:
+  # The bucket distributors upload to. The api only reads it, apart from the result file it
+  # writes into each batch.
+  bucket: ${S3_INGEST_BUCKET:ingest}
+  # A file in that bucket is deleted this many days after its upload, whether its batch was
+  # taken in or not. The originals of accepted tracks are copies in the other bucket.
+  retention-days: 30
+  # MinIO's name for where it sends that bucket's events: the place called INGEST, which the
+  # MINIO_NOTIFY_AMQP_* settings in compose.yaml define.
+  events-target-arn: arn:minio:sqs::INGEST:amqp
+  # The largest audio file accepted, the same as for a file sent over HTTP.
+  max-file-size: 1GB
+
 server:
   port: 8080
 

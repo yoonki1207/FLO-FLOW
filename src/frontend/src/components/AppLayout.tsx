@@ -18,6 +18,9 @@ export default function AppLayout() {
           <NavLink to="/upload" className={menuClass}>
             파일 올리기
           </NavLink>
+          <NavLink to="/ingest-batches" className={menuClass}>
+            배치 목록
+          </NavLink>
         </nav>
       </header>
       <main className="mx-auto max-w-4xl p-6">
