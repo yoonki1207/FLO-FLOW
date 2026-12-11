@@ -145,7 +145,9 @@ deploy/down.sh                    # 전부 지운다
 ```
 
 - 자원이 있는 동안 시간당 요금이 나온다(EKS 클러스터, 노드, RDS, NAT 게이트웨이, ALB). 다 쓰면 `deploy/down.sh`로 지운다.
+- `deploy/down.sh`는 무엇을 지울지 보여 주고, 아무것도 지우기 전에 한 번 묻는다. `-auto-approve`를 주면 묻지 않는다.
 - 비밀번호(RDS, RabbitMQ)는 Terraform이 만들어 클러스터의 Secret에 바로 넣는다. `deploy/terraform/terraform.tfstate`에도 들어 있으므로 이 파일은 git에 넣지 않는다.
+- 그래서 Terraform이 만든 자원의 기록(`terraform.tfstate`)은 `up.sh`를 실행한 폴더에만 있다. `down.sh`는 그 폴더에서 실행하고, 그 폴더(worktree)를 지우기 전에 실행한다. 기록이 없으면 `down.sh`는 아무것도 지우지 않고 멈추고, 자원은 AWS 콘솔에서 손으로 지워야 한다.
 - IP가 바뀌면 `deploy/up.sh`를 다시 실행한다. 바뀐 IP로 허용 목록을 고친다.
 - 유통사 계정은 IAM 사용자다: `scripts/add-distributor-account-aws.sh <유통사 id>`. 접근 키와 비밀 키가 한 줄로 한 번 출력된다. `deploy/down.sh`가 지운다.
 

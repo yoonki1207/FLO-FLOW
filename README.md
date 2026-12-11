@@ -197,6 +197,7 @@ deploy/down.sh   # 전부 지운다
 ```
 
 - 자원이 있는 동안 시간당 요금이 나온다. 다 쓰면 `deploy/down.sh`로 지운다.
+- `down.sh`는 `up.sh`를 실행한 폴더(worktree)에서 실행한다. Terraform이 만든 자원의 기록(`deploy/terraform/terraform.tfstate`)이 git에 없고 그 폴더에만 있다.
 - 접속 주소와 클러스터 API는 `up.sh`를 실행한 컴퓨터의 IP에서만 열린다. api에 로그인이 없어서다.
 
 구성도, 견본 스크립트를 AWS에 실행하는 방법, 유통사 IAM 계정은 [src/transcoder/README.md](src/transcoder/README.md#awseks에-올리기)에 있다.
