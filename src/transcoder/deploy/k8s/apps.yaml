@@ -1,0 +1,292 @@
+# The four apps and the load balancer in front of them. deploy/up.sh applies this file with the
+# image addresses (${API_IMAGE} and the others) filled in.
+#
+# The ConfigMap "aws" and the Secrets "db" and "rabbitmq" come from deploy/terraform/kubernetes.tf.
+# Each Java app runs under a service account named after it, and EKS Pod Identity gives its pods
+# the AWS role of that name (deploy/terraform/iam.tf).
+
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: api
+  namespace: transcoder
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: worker
+  namespace: transcoder
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: transcode-worker
+  namespace: transcoder
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: transcoder
+spec:
+  # One api, as decided on 2026-12-08: OutboxRelay, the timers, and the lock in
+  # IngestBatchService assume there is no second one. Recreate stops the old pod before it starts
+  # the new one, so even an update never runs two.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: api
+  template:
+    metadata:
+      labels:
+        app: api
+    spec:
+      serviceAccountName: api
+      # Kubernetes would otherwise give the pod a variable per Service, such as
+      # RABBITMQ_PORT=tcp://10.x.x.x:5672 for the Service "rabbitmq". That one is also the
+      # name application.yaml reads the port from, and the app fails to start.
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/arch: arm64
+      containers:
+        - name: api
+          image: ${API_IMAGE}
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: aws
+          env:
+            - name: DB_USERNAME
+              valueFrom:
+                secretKeyRef: { name: db, key: username }
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: db, key: password }
+            - name: RABBITMQ_USERNAME
+              valueFrom:
+                secretKeyRef: { name: rabbitmq, key: username }
+            - name: RABBITMQ_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: rabbitmq, key: password }
+            # The JVM takes a quarter of the container's memory for its heap by default.
+            - name: JAVA_TOOL_OPTIONS
+              value: -XX:MaxRAMPercentage=75
+          # Spring Boot opens these two health groups by itself when it runs on Kubernetes.
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8080 }
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8080 }
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: 8080 }
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+              # Tomcat writes each received file to the pod's disk before the api stores it.
+              ephemeral-storage: 1Gi
+            limits:
+              memory: 1Gi
+              # A delivery may be up to 10 GB (spring.servlet.multipart.max-request-size).
+              ephemeral-storage: 12Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  namespace: transcoder
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: worker
+  template:
+    metadata:
+      labels:
+        app: worker
+    spec:
+      serviceAccountName: worker
+      # Kubernetes would otherwise give the pod a variable per Service, such as
+      # RABBITMQ_PORT=tcp://10.x.x.x:5672 for the Service "rabbitmq". That one is also the
+      # name application.yaml reads the port from, and the app fails to start.
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/arch: arm64
+      containers:
+        - name: worker
+          image: ${WORKER_IMAGE}
+          ports:
+            - containerPort: 8081
+          envFrom:
+            - configMapRef:
+                name: aws
+          env:
+            - name: RABBITMQ_USERNAME
+              valueFrom:
+                secretKeyRef: { name: rabbitmq, key: username }
+            - name: RABBITMQ_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: rabbitmq, key: password }
+            - name: JAVA_TOOL_OPTIONS
+              value: -XX:MaxRAMPercentage=75
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8081 }
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8081 }
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: 8081 }
+          resources:
+            requests:
+              cpu: 250m
+              memory: 768Mi
+              # The worker downloads each upload to check it.
+              ephemeral-storage: 1Gi
+            limits:
+              memory: 768Mi
+              ephemeral-storage: 4Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: transcode-worker
+  namespace: transcoder
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: transcode-worker
+  template:
+    metadata:
+      labels:
+        app: transcode-worker
+    spec:
+      serviceAccountName: transcode-worker
+      # Kubernetes would otherwise give the pod a variable per Service, such as
+      # RABBITMQ_PORT=tcp://10.x.x.x:5672 for the Service "rabbitmq". That one is also the
+      # name application.yaml reads the port from, and the app fails to start.
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/arch: arm64
+      containers:
+        - name: transcode-worker
+          image: ${TRANSCODE_WORKER_IMAGE}
+          ports:
+            - containerPort: 8082
+          envFrom:
+            - configMapRef:
+                name: aws
+          env:
+            - name: RABBITMQ_USERNAME
+              valueFrom:
+                secretKeyRef: { name: rabbitmq, key: username }
+            - name: RABBITMQ_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: rabbitmq, key: password }
+            - name: JAVA_TOOL_OPTIONS
+              value: -XX:MaxRAMPercentage=75
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8082 }
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8082 }
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: 8082 }
+          resources:
+            requests:
+              # ffmpeg is the heavy part. It may use more CPU than this when the node has it free.
+              cpu: 500m
+              memory: 1Gi
+              # The original and its HLS files sit on the pod's disk until they are uploaded.
+              ephemeral-storage: 1Gi
+            limits:
+              memory: 1Gi
+              ephemeral-storage: 4Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  namespace: transcoder
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: frontend
+  template:
+    metadata:
+      labels:
+        app: frontend
+    spec:
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/arch: arm64
+      containers:
+        - name: frontend
+          image: ${FRONTEND_IMAGE}
+          ports:
+            - containerPort: 80
+          readinessProbe:
+            httpGet: { path: /, port: 80 }
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 64Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: transcoder
+  annotations:
+    # The load balancer sends requests only to a pod that answers here. Its default, "/", is a 404
+    # on the api.
+    alb.ingress.kubernetes.io/healthcheck-path: /actuator/health/readiness
+spec:
+  selector:
+    app: api
+  ports:
+    - port: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  namespace: transcoder
+spec:
+  selector:
+    app: frontend
+  ports:
+    - port: 80
+---
+# One ALB for both, as the Vite dev server does locally: /api goes to the api, everything else to
+# the web client. The browser sees one address, so the api still needs no CORS setup.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: transcoder
+  namespace: transcoder
+spec:
+  ingressClassName: alb
+  rules:
+    - http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: api
+                port:
+                  number: 8080
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port:
+                  number: 80

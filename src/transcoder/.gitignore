@@ -19,3 +19,12 @@ out/
 bin/
 !**/src/main/**/bin/
 !**/src/test/**/bin/
+
+# Terraform: downloaded providers and modules, and the state, which holds the generated passwords.
+# .terraform.lock.hcl pins the provider versions and belongs in git.
+deploy/terraform/.terraform/
+deploy/terraform/*.tfstate
+deploy/terraform/*.tfstate.*
+
+# The cluster address deploy/up.sh writes for kubectl.
+deploy/kubeconfig

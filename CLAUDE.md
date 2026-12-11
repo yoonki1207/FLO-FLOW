@@ -32,10 +32,17 @@ Run these from `src/transcoder`:
 - `curl localhost:8080/actuator/health` (api), `curl localhost:8081/actuator/health` (worker), and `curl localhost:8082/actuator/health` (transcode-worker) show whether each app reaches its infrastructure.
 - Prometheus reads each app's `/actuator/prometheus` and RabbitMQ's per-queue metrics; its config and Grafana's data source and dashboards live in `observability/`. `localhost:9091/targets` shows whether Prometheus reaches each one, and Grafana at `localhost:3001` shows the dashboards.
 - `samples/ingest/deliver.sh` registers two sample distributors with a running api and sends it the sample release deliveries in that folder. It needs `ffmpeg`, `curl`, and `jq`.
-- `samples/ingest/drop.sh` registers a sample distributor with a running api and uploads a sample batch to the `ingest` bucket as that distributor. It needs the same tools plus `openssl` and `docker`.
-- `scripts/add-distributor-account.sh <distributor id>` gives a distributor a MinIO account that may upload only below its own folder of the `ingest` bucket, and prints the account's secret key once.
+- `samples/ingest/drop.sh` registers a sample distributor with a running api and uploads a sample batch to the `ingest` bucket as that distributor. It needs the same tools plus `openssl` and `docker`. `STORAGE=aws API=http://<load balancer>` runs it against the AWS deployment instead.
+- `scripts/add-distributor-account.sh <distributor id>` gives a distributor a MinIO account that may upload only below its own folder of the `ingest` bucket, and prints the account's secret key once. `scripts/add-distributor-account-aws.sh` does the same with an IAM user on AWS.
 
 MinIO sends bucket events to RabbitMQ, as set by the `MINIO_NOTIFY_AMQP_*` variables in `compose.yaml`. `api` tells MinIO at startup which events to send and does not start against a MinIO without those variables, so run `docker compose up -d --wait` again after `compose.yaml` changes; that recreates the container and keeps its data.
+
+AWS deployment (EKS Auto Mode, RDS, S3, SQS, ECR, with RabbitMQ inside the cluster) lives in `deploy/`: Terraform in `deploy/terraform`, Kubernetes files in `deploy/k8s`.
+
+- `deploy/up.sh` creates or updates the AWS resources, builds and pushes the four images, and applies the Kubernetes files. `deploy/down.sh` deletes everything again. Both pass extra arguments to Terraform, such as `-auto-approve`. AWS charges by the hour while the resources exist, so ask before running `up.sh`, and remind the user to run `down.sh` when testing is done.
+- They need the AWS CLI signed in with `aws login` (the user does that; `~/.aws` is off limits), `terraform` (1.17, installed from HashiCorp's release into `~/.local/bin` because Homebrew refuses with the current Command Line Tools), `docker`, `kubectl`, and `envsubst`.
+- `KUBECONFIG=deploy/kubeconfig kubectl -n transcoder get pods` reaches the cluster. The cluster's API and the load balancer accept only the address `up.sh` ran from; run `up.sh` again after that address changes.
+- On AWS, S3 sends the `ingest` bucket's events to an SQS queue, not to RabbitMQ, and `IngestBucketEventSqsListener` receives them. It runs only when `ingest.events-queue-url` is set.
 
 RabbitMQ cannot change the settings of a queue that already exists. After a change to a queue declaration, an app fails to start with `PRECONDITION_FAILED - inequivalent arg`. Delete that queue in the management UI (check it is empty first), then start the apps again; they recreate it. Every app that uses a queue declares it, and those declarations must be identical. The same holds for the one exchange with a name, `ingest.bucket.events`: MinIO declares it too, from the variables above, so they and `RabbitConfig` must agree. The management UI's message counts lag by a few seconds, so use "Get messages" on a queue to see what is really there.
 

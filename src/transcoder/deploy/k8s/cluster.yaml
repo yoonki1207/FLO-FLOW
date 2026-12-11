@@ -1,0 +1,78 @@
+# Settings of the cluster itself, which EKS Auto Mode does not make on its own. deploy/up.sh
+# applies this file first, with ${ALLOWED_CIDR} filled in.
+
+# The nodes the apps run on: Graviton (arm64) EC2 servers, because the images are built on an
+# arm64 Mac. The built-in "general-purpose" pool starts only amd64 servers.
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: apps
+spec:
+  template:
+    spec:
+      nodeClassRef:
+        group: eks.amazonaws.com
+        kind: NodeClass
+        name: default
+      requirements:
+        - key: kubernetes.io/arch
+          operator: In
+          values: ["arm64"]
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: ["on-demand"]
+        - key: eks.amazonaws.com/instance-category
+          operator: In
+          values: ["c", "m", "r"]
+        # Graviton3 and newer (c7g, m7g, r7g, c8g, ...).
+        - key: eks.amazonaws.com/instance-generation
+          operator: Gt
+          values: ["6"]
+  # A ceiling on what this pool may start at once, so a mistake cannot run up a large bill.
+  limits:
+    cpu: "8"
+  disruption:
+    # Moves pods together and stops nodes that are left empty or nearly so.
+    consolidationPolicy: WhenEmptyOrUnderutilized
+    consolidateAfter: 1m
+---
+# Disks for pods that ask for one (RabbitMQ): EBS volumes, made when the pod is placed, in its zone.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: ebs
+  annotations:
+    storageclass.kubernetes.io/is-default-class: "true"
+provisioner: ebs.csi.eks.amazonaws.com
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Delete
+parameters:
+  type: gp3
+  encrypted: "true"
+---
+# How EKS Auto Mode builds the load balancer (ALB) for an Ingress of class "alb".
+apiVersion: eks.amazonaws.com/v1
+kind: IngressClassParams
+metadata:
+  name: alb
+spec:
+  scheme: internet-facing
+  # The api has no sign-in, so only this computer's address may reach the load balancer.
+  inboundCIDRs:
+    - ${ALLOWED_CIDR}
+  loadBalancerAttributes:
+    # The ALB closes a connection after this many seconds without data in either direction. The
+    # default 60 is shorter than the api can take to store a large delivery after receiving it.
+    - key: idle_timeout.timeout_seconds
+      value: "600"
+---
+apiVersion: networking.k8s.io/v1
+kind: IngressClass
+metadata:
+  name: alb
+spec:
+  controller: eks.amazonaws.com/alb
+  parameters:
+    apiGroup: eks.amazonaws.com
+    kind: IngressClassParams
+    name: alb

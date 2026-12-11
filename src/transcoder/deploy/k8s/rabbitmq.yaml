@@ -1,0 +1,77 @@
+# RabbitMQ inside the cluster, the same version as in compose.yaml. One pod with a disk of its own,
+# so the queues and their messages outlive a restart of the pod.
+apiVersion: v1
+kind: Service
+metadata:
+  name: rabbitmq
+  namespace: transcoder
+spec:
+  selector:
+    app: rabbitmq
+  ports:
+    - name: amqp
+      port: 5672
+    - name: management
+      port: 15672
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rabbitmq
+  namespace: transcoder
+spec:
+  serviceName: rabbitmq
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rabbitmq
+  template:
+    metadata:
+      labels:
+        app: rabbitmq
+    spec:
+      # Without this Kubernetes sets RABBITMQ_PORT and similar variables for the Service of the
+      # same name, and the image reads RABBITMQ_* variables as its own settings.
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/arch: arm64
+      securityContext:
+        # The image's rabbitmq user (999) owns the files on the disk.
+        fsGroup: 999
+        # Sets the owner and permissions only while the disk is new. Otherwise Kubernetes gives
+        # every file group access at each start, and RabbitMQ then refuses to start because its
+        # .erlang.cookie must be readable by its owner only.
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: rabbitmq
+          image: rabbitmq:4.4.1-management
+          env:
+            - name: RABBITMQ_DEFAULT_USER
+              valueFrom:
+                secretKeyRef: { name: rabbitmq, key: username }
+            - name: RABBITMQ_DEFAULT_PASS
+              valueFrom:
+                secretKeyRef: { name: rabbitmq, key: password }
+          ports:
+            - containerPort: 5672
+            - containerPort: 15672
+          readinessProbe:
+            exec:
+              command: ["rabbitmq-diagnostics", "-q", "ping"]
+            periodSeconds: 10
+            timeoutSeconds: 10
+          resources:
+            requests: { cpu: 200m, memory: 512Mi }
+            limits: { memory: 1Gi }
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/rabbitmq
+  # The pod is named rabbitmq-0 every time, and RabbitMQ names its data folder after it.
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 10Gi
