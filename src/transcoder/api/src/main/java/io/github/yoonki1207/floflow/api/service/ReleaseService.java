@@ -37,6 +37,8 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
@@ -93,9 +95,31 @@ public class ReleaseService {
         Distributor distributor = distributorRepository.findById(distributorId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
                         "No distributor has the id " + distributorId + "."));
+        List<StoredOriginal> originals = checkAndStore(
+                distributorId, delivery, files.stream().map(DeliveredFile.Sent::new).toList());
+
+        // Every row and every request to check a file is saved together or not at all.
+        Stored stored = transaction.execute(status -> record(distributorId, delivery, originals));
+
+        // New uploads have not been checked yet, so none has a transcode job.
+        return response(stored.release(), distributor, stored.tracks(), stored.credits(), stored.uploads(),
+                Map.of(), Instant.now());
+    }
+
+    /**
+     * Checks a delivery and stores its audio files, in that order, without writing to the
+     * database. {@link #record} writes the rows afterwards. The two are separate so a caller can
+     * put changes of its own into the transaction that writes the rows.
+     *
+     * @param files the audio files, however they arrived; each track names its own by file name
+     * @return the stored file of each track, in the order of the tracks
+     * @throws ResponseStatusException with 400 and the field or file that is wrong, or 409 if the
+     *                                 distributor already delivered this release
+     */
+    public List<StoredOriginal> checkAndStore(UUID distributorId, ReleaseDelivery delivery,
+            List<? extends DeliveredFile> files) {
         checkValues(delivery);
-        List<SoundRecording> recordings = delivery.soundRecordings();
-        List<MultipartFile> trackFiles = matchFiles(recordings, files);
+        List<DeliveredFile> trackFiles = matchFiles(delivery.soundRecordings(), files);
         if (releaseRepository.existsByDistributorIdAndDistributorReleaseId(
                 distributorId, delivery.distributorReleaseId())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
@@ -112,13 +136,7 @@ public class ReleaseService {
         for (int i = 0; i < trackFiles.size(); i++) {
             originals.add(uploadService.store(trackFiles.get(i), formats.get(i)));
         }
-
-        // Every row and every request to check a file is saved together or not at all.
-        Stored stored = transaction.execute(status -> save(distributorId, delivery, originals));
-
-        // New uploads have not been checked yet, so none has a transcode job.
-        return response(stored.release(), distributor, stored.tracks(), stored.credits(), stored.uploads(),
-                Map.of(), Instant.now());
+        return originals;
     }
 
     /**
@@ -166,11 +184,19 @@ public class ReleaseService {
     }
 
     /** What one delivery wrote, kept so the response needs no second read. */
-    private record Stored(Release release, List<Track> tracks, List<TrackCredit> credits, List<Upload> uploads) {
+    public record Stored(Release release, List<Track> tracks, List<TrackCredit> credits, List<Upload> uploads) {
     }
 
-    /** Writes a checked delivery's rows. Runs inside the transaction {@link #deliver} opens. */
-    private Stored save(UUID distributorId, ReleaseDelivery delivery, List<StoredOriginal> originals) {
+    /**
+     * Writes the rows of a delivery that {@link #checkAndStore} accepted, and queues the request
+     * to check each file. All of it is written in the caller's transaction, so it is saved if and
+     * only if the caller's own changes are. MANDATORY makes a call outside a transaction fail at
+     * once.
+     *
+     * @param originals what {@link #checkAndStore} returned for this delivery
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Stored record(UUID distributorId, ReleaseDelivery delivery, List<StoredOriginal> originals) {
         ValidityPeriod period = delivery.validityPeriod();
         Release release = new Release(UUID.randomUUID(), distributorId, delivery.distributorReleaseId(),
                 delivery.icpn(), delivery.displayTitle(), delivery.displayArtistName(), delivery.releaseType(),
@@ -314,17 +340,18 @@ public class ReleaseService {
      *
      * @return each track's file, in the order of the tracks
      */
-    private static List<MultipartFile> matchFiles(List<SoundRecording> recordings, List<MultipartFile> files) {
-        Map<String, MultipartFile> filesByName = new HashMap<>();
-        for (MultipartFile file : files) {
-            if (filesByName.put(nfc(file.getOriginalFilename()), file) != null) {
-                throw badRequest("More than one file is named " + file.getOriginalFilename() + ".");
+    private static List<DeliveredFile> matchFiles(List<SoundRecording> recordings,
+            List<? extends DeliveredFile> files) {
+        Map<String, DeliveredFile> filesByName = new HashMap<>();
+        for (DeliveredFile file : files) {
+            if (filesByName.put(nfc(file.name()), file) != null) {
+                throw badRequest("More than one file is named " + file.name() + ".");
             }
         }
 
         // Which track already named each file.
         Map<String, Integer> namedBy = new HashMap<>();
-        List<MultipartFile> trackFiles = new ArrayList<>();
+        List<DeliveredFile> trackFiles = new ArrayList<>();
         for (int i = 0; i < recordings.size(); i++) {
             String at = "soundRecordings[" + i + "].fileName";
             String fileName = nfc(recordings.get(i).fileName());
@@ -332,16 +359,16 @@ public class ReleaseService {
             if (earlier != null) {
                 throw badRequest(at + " names " + fileName + ", which soundRecordings[" + earlier + "] already names.");
             }
-            MultipartFile file = filesByName.get(fileName);
+            DeliveredFile file = filesByName.get(fileName);
             if (file == null) {
                 throw badRequest(at + " names " + fileName + ", but no file with that name was sent.");
             }
             trackFiles.add(file);
         }
 
-        for (MultipartFile file : files) {
-            if (!namedBy.containsKey(nfc(file.getOriginalFilename()))) {
-                throw badRequest("No soundRecordings item names the file " + file.getOriginalFilename() + ".");
+        for (DeliveredFile file : files) {
+            if (!namedBy.containsKey(nfc(file.name()))) {
+                throw badRequest("No soundRecordings item names the file " + file.name() + ".");
             }
         }
         return trackFiles;
@@ -358,11 +385,11 @@ public class ReleaseService {
     }
 
     /** The check a single upload gets, with the file's name added to the reason. */
-    private AudioFormat checkFile(MultipartFile file) {
+    private AudioFormat checkFile(DeliveredFile file) {
         try {
             return uploadService.check(file);
         } catch (ResponseStatusException e) {
-            throw badRequest("File " + file.getOriginalFilename() + ": " + e.getReason());
+            throw badRequest("File " + file.name() + ": " + e.getReason());
         }
     }
 

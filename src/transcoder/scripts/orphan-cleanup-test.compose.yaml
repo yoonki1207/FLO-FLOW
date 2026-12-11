@@ -21,6 +21,13 @@ services:
       MINIO_ROOT_USER: test_user
       MINIO_ROOT_PASSWORD: test-password
       MC_HOST_fixture: http://test_user:test-password@127.0.0.1:9000
+      # The api sets up the ingest bucket's events at startup and does not start if MinIO has
+      # no place named INGEST to send them. Same settings as in compose.yaml.
+      MINIO_NOTIFY_AMQP_ENABLE_INGEST: "on"
+      MINIO_NOTIFY_AMQP_URL_INGEST: amqp://test_user:test-password@rabbitmq:5672
+      MINIO_NOTIFY_AMQP_EXCHANGE_INGEST: ingest.bucket.events
+      MINIO_NOTIFY_AMQP_EXCHANGE_TYPE_INGEST: fanout
+      MINIO_NOTIFY_AMQP_DURABLE_INGEST: "on"
     healthcheck:
       test: ["CMD", "mc", "ready", "fixture"]
       interval: 2s

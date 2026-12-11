@@ -54,8 +54,31 @@ services:
     environment:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY:-transcoder}
       MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-transcoder-local}
+      # Lets the mc client inside the container act as the root account on the alias "local".
+      # scripts/add-distributor-account.sh and samples/ingest/drop.sh use it.
+      MC_HOST_local: http://${S3_ACCESS_KEY:-transcoder}:${S3_SECRET_KEY:-transcoder-local}@localhost:9000
+      # A place MinIO can send bucket events to, named INGEST: a RabbitMQ exchange. The api tells
+      # MinIO which events of the ingest bucket go there. MinIO declares the exchange each time
+      # it publishes, so the type and "durable" must match the api's own declaration of it in
+      # RabbitConfig; RabbitMQ refuses a second declaration that differs.
+      MINIO_NOTIFY_AMQP_ENABLE_INGEST: "on"
+      MINIO_NOTIFY_AMQP_URL_INGEST: amqp://${RABBITMQ_USERNAME:-transcoder}:${RABBITMQ_PASSWORD:-transcoder-local}@rabbitmq:5672
+      MINIO_NOTIFY_AMQP_EXCHANGE_INGEST: ingest.bucket.events
+      MINIO_NOTIFY_AMQP_EXCHANGE_TYPE_INGEST: fanout
+      MINIO_NOTIFY_AMQP_DURABLE_INGEST: "on"
+      # 2 asks RabbitMQ to write each event to disk, so a RabbitMQ restart does not lose it.
+      MINIO_NOTIFY_AMQP_DELIVERY_MODE_INGEST: "2"
+      # An event counts as sent only once RabbitMQ confirms it has it.
+      MINIO_NOTIFY_AMQP_PUBLISHING_CONFIRMS_INGEST: "on"
+      # While RabbitMQ is unreachable, MinIO keeps events here and sends them once it is back.
+      # Without this folder an event raised during an outage is dropped.
+      MINIO_NOTIFY_AMQP_QUEUE_DIR_INGEST: /var/tmp/events
     volumes:
       - minio-data:/data
+      # The image runs as a non-root user, which cannot write to a volume mounted on a path the
+      # image does not have. /var/tmp exists in the image and anyone may write to it, and a new
+      # volume takes over those permissions.
+      - minio-events:/var/tmp
     healthcheck:
       # The image has no curl, but it ships the mc client.
       test: ["CMD", "mc", "ready", "local"]
@@ -93,5 +116,6 @@ volumes:
   rabbitmq-data:
   mysql-data:
   minio-data:
+  minio-events:
   prometheus-data:
   grafana-data:

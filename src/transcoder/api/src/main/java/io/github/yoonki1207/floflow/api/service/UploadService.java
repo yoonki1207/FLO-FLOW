@@ -29,6 +29,8 @@ import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.CopyObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 
 @Service
@@ -70,7 +72,8 @@ public class UploadService {
      * Accepts a WAV or FLAC file, stores it, records it, and asks the worker to check it. The
      * deeper check happens later in the worker, so the upload starts as PENDING.
      */
-    public UploadResponse upload(MultipartFile file) {
+    public UploadResponse upload(MultipartFile part) {
+        DeliveredFile file = new DeliveredFile.Sent(part);
         AudioFormat format = check(file);
         // The file goes in first, so a row never points at a file that is not there. It stays
         // outside the transaction, so a slow 1 GB upload does not hold a database connection.
@@ -90,8 +93,8 @@ public class UploadService {
      * @return the file's format
      * @throws ResponseStatusException with 400 and the reason, if the file is not acceptable
      */
-    public AudioFormat check(MultipartFile file) {
-        AudioFormat format = AudioFormat.fromFilename(file.getOriginalFilename())
+    public AudioFormat check(DeliveredFile file) {
+        AudioFormat format = AudioFormat.fromFilename(file.name())
                 .orElseThrow(() -> badRequest("Only .wav and .flac files are accepted."));
 
         if (!format.matches(readHeader(file))) {
@@ -104,20 +107,28 @@ public class UploadService {
      * Stores a checked file in S3 under a new id. The database is not touched, so this can run
      * outside a transaction; {@link #record} writes the row afterwards.
      */
-    public StoredOriginal store(MultipartFile file, AudioFormat format) {
+    public StoredOriginal store(DeliveredFile file, AudioFormat format) {
         UUID id = UUID.randomUUID();
-        PutObjectRequest request = PutObjectRequest.builder()
-                .bucket(bucket)
-                .key(originalKey(id, format))
-                .build();
-
-        try (InputStream in = file.getInputStream()) {
-            // Streams the file, so even a 1 GB upload is never held in memory.
-            s3Client.putObject(request, RequestBody.fromInputStream(in, file.getSize()));
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        String key = originalKey(id, format);
+        switch (file) {
+            case DeliveredFile.Sent sent -> {
+                PutObjectRequest request = PutObjectRequest.builder().bucket(bucket).key(key).build();
+                try (InputStream in = sent.part().getInputStream()) {
+                    // Streams the file, so even a 1 GB upload is never held in memory.
+                    s3Client.putObject(request, RequestBody.fromInputStream(in, sent.size()));
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            }
+            // The storage copies the file itself, so its bytes never pass through this app.
+            case DeliveredFile.InBucket dropped -> s3Client.copyObject(CopyObjectRequest.builder()
+                    .sourceBucket(dropped.bucket())
+                    .sourceKey(dropped.key())
+                    .destinationBucket(bucket)
+                    .destinationKey(key)
+                    .build());
         }
-        return new StoredOriginal(id, file.getOriginalFilename(), format, file.getSize());
+        return new StoredOriginal(id, file.name(), format, file.size());
     }
 
     /**
@@ -222,12 +233,23 @@ public class UploadService {
         return "originals/" + id + "." + format.extension();
     }
 
-    private static byte[] readHeader(MultipartFile file) {
-        try (InputStream in = file.getInputStream()) {
-            return in.readNBytes(AudioFormat.HEADER_LENGTH);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+    /** The file's leading bytes, where its format's signature is. */
+    private byte[] readHeader(DeliveredFile file) {
+        return switch (file) {
+            case DeliveredFile.Sent sent -> {
+                try (InputStream in = sent.part().getInputStream()) {
+                    yield in.readNBytes(AudioFormat.HEADER_LENGTH);
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            }
+            // A range request: the storage sends only these bytes, not the whole file.
+            case DeliveredFile.InBucket dropped -> s3Client.getObjectAsBytes(GetObjectRequest.builder()
+                    .bucket(dropped.bucket())
+                    .key(dropped.key())
+                    .range("bytes=0-" + (AudioFormat.HEADER_LENGTH - 1))
+                    .build()).asByteArray();
+        };
     }
 
     private static ResponseStatusException badRequest(String reason) {

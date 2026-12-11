@@ -1,6 +1,6 @@
 # transcoder
 
-오디오 파일을 받아 큐를 거쳐 FFmpeg로 변환하고 S3에 저장하는 파이프라인. 업로드, 검증, HLS 변환과 저장, 변환 결과 기록과 조회, 유통사의 앨범 전달 수신까지 구현했다.
+오디오 파일을 받아 큐를 거쳐 FFmpeg로 변환하고 S3에 저장하는 파이프라인. 업로드, 검증, HLS 변환과 저장, 변환 결과 기록과 조회, 유통사의 앨범 전달 수신(HTTP 요청, 그리고 유통사가 S3에 직접 올린 배치)까지 구현했다.
 
 Java 21, Spring Boot 4.2, RabbitMQ 4, MySQL 8.4, MinIO(S3), FFmpeg, Prometheus, Grafana
 
@@ -13,6 +13,11 @@ client → api → S3        원본 저장
 api ← RabbitMQ ← worker  검증 결과
 api → RabbitMQ  변환 요청 (통과한 업로드) → transcode-worker (S3에서 읽어 HLS로 변환해 S3에 저장)
 api ← RabbitMQ ← transcode-worker  변환 결과 (실패는 DLQ로)
+
+유통사 → S3 (ingest 버킷)           배치를 직접 올린다. 음원은 api를 거치지 않는다
+api ← RabbitMQ ← S3                 배치의 신호 파일이 올라왔다는 버킷 알림
+api → RabbitMQ → api                앨범 하나를 받아들이라는 요청 (자기 큐로 보내 자기 리스너가 처리)
+api → S3                            음원을 originals/로 복사(S3 안에서), 결과 파일 Ack.json 쓰기
 ```
 
 - `api` (8080): HTTP API. MySQL은 api만 읽고 쓴다.
@@ -29,6 +34,7 @@ api ← RabbitMQ ← transcode-worker  변환 결과 (실패는 DLQ로)
 - [x] AAC 변환 (64/128/256kbps)과 HLS 세그먼트, S3 저장 (transcode-worker)
 - [x] 변환 결과 기록과 조회 (api)
 - [x] 유통사의 앨범 전달 수신 (앨범 정보 JSON + 곡별 음원을 요청 하나로)과 곡별 재생 가능 여부 조회
+- [x] 유통사가 S3에 올린 배치 수신 (버킷 알림, S3 안에서 복사, 결과 파일, 유통사별 계정, 30일 뒤 자동 삭제)
 - [x] 지표 수집과 대시보드 (Prometheus, Grafana)
 
 ## 실행
@@ -75,6 +81,36 @@ curl -F 'metadata=@release.json;type=application/json' -F files=@01.wav -F files
 ```
 
 곡마다 위 업로드와 같은 검증과 변환을 거친다. `tracks[].playable`은 저장하지 않고 조회할 때 계산한다: 지금이 앨범의 공개 기간(`validityPeriod`) 안이고, 유통사의 계약 기간 안이고, 그 곡의 변환이 `SUCCEEDED`일 때 `true`다.
+
+배치 전달 (유통사가 앨범 여러 장을 S3에 직접 올린다):
+
+```sh
+samples/ingest/drop.sh   # 견본 유통사를 등록하고 계정을 만든 뒤, 그 계정으로 견본 배치를 올린다
+curl localhost:8080/api/v1/ingest-batches
+curl localhost:8080/api/v1/ingest-batches/<id>
+```
+
+유통사는 `ingest` 버킷의 자기 폴더(`<유통사 id>/`) 아래에 배치 폴더를 만들어 올린다. 앨범 폴더의 `release.json`은 HTTP 전달의 `metadata` 조각과 같은 JSON이다.
+
+```
+<유통사 id>/<배치 id>/
+├── <앨범 폴더>/release.json
+├── <앨범 폴더>/resources/<release.json의 fileName이 가리키는 음원>
+├── BatchComplete.json    맨 마지막에 올린다: {"releases": ["<앨범 폴더>", ...]}
+└── Ack.json              api가 쓴다: 앨범 폴더별 ACCEPTED / REJECTED / FAILED 와 이유
+```
+
+- api는 `BatchComplete.json`이 올라와야 배치를 처리한다. MinIO가 그 파일이 생긴 것을 RabbitMQ로 알린다.
+- 음원은 MinIO가 `transcoder` 버킷의 `originals/`로 복사한다. 그다음은 HTTP 전달과 같다(검증, 변환, `GET /releases/<id>`).
+- `Ack.json`은 접수 결과만 담는다. `REJECTED`는 유통사가 고칠 것(파일 없음, JSON 오류, 이미 보낸 앨범), `FAILED`는 서버 쪽 장애다.
+- `BatchComplete.json`을 다시 올리면 `ACCEPTED`가 아닌 앨범 폴더를 모두 다시 처리한다. 빠진 파일을 채웠을 때도, 장애로 멈췄을 때도 이렇게 한다. 이미 등록된 배치는 앨범 목록을 다시 읽지 않는다.
+- `ingest` 버킷의 파일은 올라온 지 30일 뒤 MinIO가 지운다(`ingest.retention-days`).
+
+유통사 계정은 유통사를 등록한 뒤 스크립트로 만든다. 접근 키는 유통사 id이고, 비밀 키는 한 번 출력된다. 이 계정은 자기 폴더에 올리고 읽는 것만 할 수 있다.
+
+```sh
+scripts/add-distributor-account.sh <유통사 id>
+```
 
 관리 화면: RabbitMQ `localhost:15672`, MinIO `localhost:9001`, Grafana `localhost:3001`(transcoder 대시보드), Prometheus `localhost:9091`. 계정은 `env.example`에 있다.
 

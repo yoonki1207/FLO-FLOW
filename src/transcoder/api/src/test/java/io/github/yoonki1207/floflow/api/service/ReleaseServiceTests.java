@@ -57,8 +57,12 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
+import software.amazon.awssdk.core.ResponseBytes;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.CopyObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 
 class ReleaseServiceTests {
@@ -120,6 +124,27 @@ class ReleaseServiceTests {
         }
         order.verify(transactionManager).commit(any());
         verify(transactionManager, times(1)).getTransaction(any());
+    }
+
+    @Test
+    void checksAndCopiesFilesAlreadyInStorageWithoutWritingAnyRow() {
+        when(s3Client.getObjectAsBytes(any(GetObjectRequest.class))).thenReturn(ResponseBytes.fromByteArray(
+                GetObjectResponse.builder().build(), FLAC_CONTENT.getBytes(StandardCharsets.US_ASCII)));
+
+        List<UploadService.StoredOriginal> originals = service.checkAndStore(DISTRIBUTOR_ID,
+                delivery(recording(1, "a.flac"), recording(2, "b.flac")),
+                List.of(new DeliveredFile.InBucket("drop-bucket", "d/batch/album/resources/b.flac", "b.flac", 20),
+                        new DeliveredFile.InBucket("drop-bucket", "d/batch/album/resources/a.flac", "a.flac", 10)));
+
+        // One stored file per track, in the order of the tracks, not of the files.
+        assertThat(originals).extracting(UploadService.StoredOriginal::filename).containsExactly("a.flac", "b.flac");
+        // The storage copies each file; none is sent from here.
+        verify(s3Client, times(2)).copyObject(any(CopyObjectRequest.class));
+        verify(s3Client, never()).putObject(any(PutObjectRequest.class), any(RequestBody.class));
+        // The rows are record()'s part, written in a transaction the caller opens.
+        verifyNoInteractions(transactionManager, outbox, trackRepository, trackCreditRepository);
+        verify(releaseRepository, never()).save(any());
+        verify(uploadRepository, never()).save(any());
     }
 
     @Test

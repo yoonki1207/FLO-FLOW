@@ -38,8 +38,12 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
+import software.amazon.awssdk.core.ResponseBytes;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.CopyObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 
 class UploadServiceTests {
@@ -48,6 +52,10 @@ class UploadServiceTests {
     private static final String WAV_CONTENT = "RIFF____WAVEfmt ";
     private static final String FLAC_CONTENT = "fLaC____";
     private static final String MP3_CONTENT = "ID3_____________";
+
+    /** A file a distributor uploaded to storage itself, as the ingest of a batch hands it over. */
+    private static final DeliveredFile IN_BUCKET = new DeliveredFile.InBucket(
+            "drop-bucket", "distributor/batch/album/resources/01.flac", "01.flac", 4_096);
 
     // Stand-ins that record calls instead of talking to real storage or a database. The
     // transaction manager stand-in lets the test see where a transaction begins and commits.
@@ -132,7 +140,8 @@ class UploadServiceTests {
 
     @Test
     void storeOnlyPutsTheFileInStorage() {
-        UploadService.StoredOriginal original = service.store(file("sample.flac", FLAC_CONTENT), AudioFormat.FLAC);
+        UploadService.StoredOriginal original = service.store(
+                new DeliveredFile.Sent(file("sample.flac", FLAC_CONTENT)), AudioFormat.FLAC);
 
         assertThat(storedRequest().key()).isEqualTo("originals/" + original.id() + ".flac");
         assertThat(original.filename()).isEqualTo("sample.flac");
@@ -140,6 +149,50 @@ class UploadServiceTests {
         assertThat(original.sizeBytes()).isEqualTo(FLAC_CONTENT.length());
         // No row and no request yet; record() writes them, inside the caller's transaction.
         verifyNoInteractions(uploadRepository, outbox, transactionManager);
+    }
+
+    @Test
+    void checksAFileInABucketByReadingOnlyItsFirstBytes() {
+        when(s3Client.getObjectAsBytes(any(GetObjectRequest.class))).thenReturn(ResponseBytes.fromByteArray(
+                GetObjectResponse.builder().build(), FLAC_CONTENT.getBytes(StandardCharsets.UTF_8)));
+
+        AudioFormat format = service.check(IN_BUCKET);
+
+        assertThat(format).isEqualTo(AudioFormat.FLAC);
+        ArgumentCaptor<GetObjectRequest> read = ArgumentCaptor.forClass(GetObjectRequest.class);
+        verify(s3Client).getObjectAsBytes(read.capture());
+        assertThat(read.getValue().bucket()).isEqualTo("drop-bucket");
+        assertThat(read.getValue().key()).isEqualTo("distributor/batch/album/resources/01.flac");
+        // 12 bytes, however large the file is.
+        assertThat(read.getValue().range()).isEqualTo("bytes=0-11");
+    }
+
+    @Test
+    void refusesAFileInABucketWhoseContentIsNotItsFormat() {
+        when(s3Client.getObjectAsBytes(any(GetObjectRequest.class))).thenReturn(ResponseBytes.fromByteArray(
+                GetObjectResponse.builder().build(), MP3_CONTENT.getBytes(StandardCharsets.UTF_8)));
+
+        assertThatThrownBy(() -> service.check(IN_BUCKET))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(e.getReason()).isEqualTo("The file content is not a valid FLAC file.");
+                });
+    }
+
+    @Test
+    void storesAFileInABucketByCopyingItInsideTheStorage() {
+        UploadService.StoredOriginal original = service.store(IN_BUCKET, AudioFormat.FLAC);
+
+        ArgumentCaptor<CopyObjectRequest> copy = ArgumentCaptor.forClass(CopyObjectRequest.class);
+        verify(s3Client).copyObject(copy.capture());
+        assertThat(copy.getValue().sourceBucket()).isEqualTo("drop-bucket");
+        assertThat(copy.getValue().sourceKey()).isEqualTo("distributor/batch/album/resources/01.flac");
+        assertThat(copy.getValue().destinationBucket()).isEqualTo("test-bucket");
+        assertThat(copy.getValue().destinationKey()).isEqualTo("originals/" + original.id() + ".flac");
+        assertThat(original.filename()).isEqualTo("01.flac");
+        assertThat(original.sizeBytes()).isEqualTo(4_096);
+        // The file's bytes are never sent from here.
+        verify(s3Client, never()).putObject(any(PutObjectRequest.class), any(RequestBody.class));
     }
 
     @Test
