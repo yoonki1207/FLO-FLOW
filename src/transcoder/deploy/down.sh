@@ -17,7 +17,8 @@
 #   1. What Kubernetes made in AWS for the apps: the load balancer for the Ingress and the EBS disk
 #      for RabbitMQ. Deleting the Kubernetes objects makes EKS delete those. Left behind, they
 #      would keep costing money and stop Terraform from deleting the network. This also stops the
-#      apps, so nothing writes to the database after step 3 copies it.
+#      apps, so nothing writes to the database after step 3 copies it. KEDA's settings and its
+#      metrics API go here too, while its pods still run, or deleting the namespace would hang.
 #   2. The IAM users scripts/add-distributor-account-aws.sh made for distributors.
 #   3. A snapshot of the database. Once it is ready, older snapshots of it are deleted.
 #   4. Then terraform destroy deletes the rest.
@@ -78,10 +79,19 @@ if [[ "$APPS" == true ]]; then
   echo "== Kubernetes objects"
   # Waits until EKS has deleted the load balancer (the Ingress's finalizer).
   kubectl -n transcoder delete ingress --all --wait=true
+  # KEDA's settings (up.sh) go while KEDA still runs: a ScaledObject is deleted only once KEDA has
+  # removed its finalizer.
+  if kubectl get crd scaledobjects.keda.sh >/dev/null 2>&1; then
+    kubectl -n transcoder delete scaledobject,triggerauthentication --all --wait=true
+  fi
   kubectl -n transcoder delete deployment,statefulset,service --all --wait=true
   # A StatefulSet keeps its disks when it is deleted; delete them and wait for the EBS volumes.
   kubectl -n transcoder delete pvc --all --wait=true
   kubectl wait --for=delete pv --all --timeout=5m || true
+  # KEDA's metrics API stops answering when the nodes below are gone. Kubernetes asks every API
+  # what a namespace holds before it deletes the namespace, so without this one terraform destroy
+  # would wait on the namespace "transcoder" until it gives up.
+  kubectl delete apiservice v1beta1.external.metrics.k8s.io --ignore-not-found
   kubectl delete nodepool apps --wait=true --ignore-not-found
 fi
 
