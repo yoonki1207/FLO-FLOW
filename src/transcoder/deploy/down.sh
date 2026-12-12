@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# Deletes everything deploy/up.sh made on AWS, so nothing keeps costing money.
+# Deletes everything deploy/up.sh made on AWS, so nothing keeps costing money by the hour, except
+# the two S3 buckets and a snapshot of the database. The buckets keep the uploaded batches and the
+# stored originals (deploy/terraform/storage.tf), and the next deploy/up.sh makes the database from
+# the snapshot, so its rows still match those files. S3 and RDS charge for what they hold, by the
+# GB-month, until it is deleted; the script prints how at the end.
 #
 #   deploy/down.sh                  shows what it will delete and asks once, before deleting anything
 #   deploy/down.sh -auto-approve    does not ask
@@ -9,12 +13,16 @@
 # Run it in the folder deploy/up.sh ran in: it goes by Terraform's record of what it made
 # (deploy/terraform/terraform.tfstate), which exists only there.
 #
-# Three things exist outside Terraform's records, so they go first, in this order:
+# Three things are done outside Terraform first, in this order:
 #   1. What Kubernetes made in AWS for the apps: the load balancer for the Ingress and the EBS disk
 #      for RabbitMQ. Deleting the Kubernetes objects makes EKS delete those. Left behind, they
-#      would keep costing money and stop Terraform from deleting the network.
+#      would keep costing money and stop Terraform from deleting the network. This also stops the
+#      apps, so nothing writes to the database after step 3 copies it.
 #   2. The IAM users scripts/add-distributor-account-aws.sh made for distributors.
-#   3. Then terraform destroy deletes the rest.
+#   3. A snapshot of the database. Once it is ready, older snapshots of it are deleted.
+#   4. Then terraform destroy deletes the rest.
+#
+# Messages waiting in RabbitMQ are lost with it, so run this when no upload or transcode is in progress.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -34,6 +42,8 @@ if [[ -z "$CLUSTER" ]]; then
   exit 1
 fi
 REGION="$(tf output -raw region)"
+MEDIA_BUCKET="$(tf output -raw media_bucket)"
+INGEST_BUCKET="$(tf output -raw ingest_bucket)"
 
 # Step 1 needs the cluster while its namespace is still there. The cluster's API accepts only the
 # address that was allowed in up.sh, so stop now rather than delete the rest and leave the load
@@ -53,8 +63,10 @@ fi
 # no would leave the apps and the accounts deleted and the rest still costing money.
 if [[ " $* " != *" -auto-approve "* ]]; then
   echo "This deletes the transcoder deployment in AWS account $(aws sts get-caller-identity --query Account --output text), region $REGION:"
-  echo "the cluster $CLUSTER with RabbitMQ and its messages, the database, both S3 buckets with"
-  echo "every file in them, and the distributor accounts. None of it can be brought back."
+  echo "the cluster $CLUSTER with RabbitMQ and its messages, the database, and the distributor"
+  echo "accounts. None of it can be brought back, except the database: a snapshot of it stays, and"
+  echo "the next deploy/up.sh makes the database from it. The S3 buckets $MEDIA_BUCKET and"
+  echo "$INGEST_BUCKET stay, with their files."
   read -r -p "Type yes to delete: " answer || true
   if [[ "${answer:-}" != yes ]]; then
     echo "Nothing was deleted."
@@ -85,6 +97,27 @@ for user in $(aws iam list-users --path-prefix /transcoder/distributors/ --query
   echo "deleted $user"
 done
 
+echo "== Database snapshot"
+# Taken after step 1 stopped the apps. A snapshot made by hand stays when the database is deleted,
+# unlike the daily backups (which are off anyway). Only the newest one is kept: deploy/up.sh uses
+# only that one, and each costs by the GB-month.
+SNAPSHOT=""
+if [[ -n "$(tf state list aws_db_instance.db)" ]]; then
+  DB="$(tf output -raw db_instance)"
+  SNAPSHOT="$DB-$(date +%Y%m%d%H%M%S)"
+  aws rds create-db-snapshot --region "$REGION" --db-instance-identifier "$DB" \
+    --db-snapshot-identifier "$SNAPSHOT" >/dev/null
+  # Takes a few minutes. If it fails, the script stops here and nothing below is deleted.
+  aws rds wait db-snapshot-available --region "$REGION" --db-snapshot-identifier "$SNAPSHOT"
+  echo "took $SNAPSHOT"
+  for old in $(aws rds describe-db-snapshots --region "$REGION" --snapshot-type manual \
+      --query "DBSnapshots[?DBInstanceIdentifier=='$DB' && DBSnapshotIdentifier!='$SNAPSHOT'].DBSnapshotIdentifier" \
+      --output text); do
+    aws rds delete-db-snapshot --region "$REGION" --db-snapshot-identifier "$old" >/dev/null
+    echo "deleted the older snapshot $old"
+  done
+fi
+
 echo "== Terraform"
 # Already asked above (or told not to), so Terraform does not ask again. Other arguments go on to
 # terraform destroy.
@@ -99,3 +132,11 @@ for tag in Project=transcoder eks:eks-cluster-name=transcoder; do
     --tag-filters "Key=${tag%%=*},Values=${tag#*=}" \
     --query 'ResourceTagMappingList[].ResourceARN' --output text
 done
+
+echo "== Kept"
+# The buckets and the snapshot carry no Project tag, so they are not in the list above.
+echo "$MEDIA_BUCKET and $INGEST_BUCKET keep their files, and the database snapshot"
+echo "${SNAPSHOT:-(none taken)} its rows, for the next deploy/up.sh. They cost by the GB-month until"
+echo "they are deleted, which cannot be undone:"
+echo "  aws s3 rb --force s3://<bucket>                                       (a bucket and every file in it)"
+echo "  aws rds delete-db-snapshot --region $REGION --db-snapshot-identifier <snapshot>"

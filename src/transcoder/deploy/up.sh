@@ -9,7 +9,8 @@
 # it again after a change builds new images and rolls them out; Terraform changes only what changed.
 #
 # From the moment Terraform has created the resources, AWS charges for them by the hour. deploy/down.sh
-# deletes everything again.
+# deletes everything again but the two S3 buckets, which keep their files for the next run, and a
+# snapshot of the database, which this script makes the next database from.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -25,7 +26,23 @@ ALLOWED_CIDR="$(curl -sSf https://checkip.amazonaws.com)/32"
 export ALLOWED_CIDR
 echo "== Terraform (allowing $ALLOWED_CIDR)"
 terraform -chdir="$HERE/terraform" init -input=false >/dev/null
-terraform -chdir="$HERE/terraform" apply -input=false -var "allowed_cidr=$ALLOWED_CIDR" "$@"
+
+# The newest snapshot deploy/down.sh took of the database, if any. A new database is made from it,
+# so its rows still match the files kept in the S3 buckets; a database that exists stays as it is.
+# The region and the database's name come from Terraform's settings, since on a first run nothing
+# exists yet to ask.
+setting() {
+  terraform -chdir="$HERE/terraform" console -var "allowed_cidr=$ALLOWED_CIDR" <<<"$1" | tr -d '"'
+}
+DB_SNAPSHOT="$(aws rds describe-db-snapshots --region "$(setting var.region)" --snapshot-type manual \
+  --query "reverse(sort_by(DBSnapshots[?DBInstanceIdentifier=='$(setting var.name)' && Status=='available'], &SnapshotCreateTime))[0].DBSnapshotIdentifier" \
+  --output text)"
+if [[ "$DB_SNAPSHOT" == None ]]; then
+  DB_SNAPSHOT=""
+fi
+echo "Database snapshot: ${DB_SNAPSHOT:-none (a new database starts empty)}"
+terraform -chdir="$HERE/terraform" apply -input=false -var "allowed_cidr=$ALLOWED_CIDR" \
+  -var "db_snapshot=$DB_SNAPSHOT" "$@"
 
 output() {
   terraform -chdir="$HERE/terraform" output -raw "$1"
@@ -33,6 +50,19 @@ output() {
 REGION="$(output region)"
 CLUSTER="$(output cluster_name)"
 REGISTRY="$(output ecr_registry)"
+
+echo "== Buckets"
+# The buckets are not Terraform's and outlive the deployment (deploy/terraform/storage.tf), so only
+# the first run makes them. They must exist before the apps start: the api checks at its start.
+for bucket in "$(output media_bucket)" "$(output ingest_bucket)"; do
+  if aws s3api head-bucket --bucket "$bucket" >/dev/null 2>&1; then
+    echo "$bucket (kept from before)"
+  else
+    aws s3api create-bucket --bucket "$bucket" --region "$REGION" \
+      --create-bucket-configuration "LocationConstraint=$REGION" >/dev/null
+    echo "$bucket (new)"
+  fi
+done
 
 echo "== kubectl"
 aws eks update-kubeconfig --region "$REGION" --name "$CLUSTER" --kubeconfig "$KUBECONFIG" >/dev/null

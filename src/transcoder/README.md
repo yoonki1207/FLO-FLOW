@@ -141,10 +141,13 @@ deploy/up.sh                      # 자원 만들기·이미지 빌드와 push·
 KUBECONFIG=deploy/kubeconfig kubectl -n transcoder get pods
 API=http://<ALB 주소> samples/ingest/deliver.sh
 STORAGE=aws API=http://<ALB 주소> samples/ingest/drop.sh
-deploy/down.sh                    # 전부 지운다
+deploy/down.sh                    # S3 버킷 두 개와 DB 스냅샷만 남기고 전부 지운다
 ```
 
 - 자원이 있는 동안 시간당 요금이 나온다(EKS 클러스터, 노드, RDS, NAT 게이트웨이, ALB). 다 쓰면 `deploy/down.sh`로 지운다.
+- S3 버킷 두 개(`transcoder-media-<계정 번호>`, `transcoder-ingest-<계정 번호>`)는 Terraform이 아니라 `up.sh`가 없을 때만 만들고, `down.sh`는 지우지 않는다. 다음 `up.sh` 때 올려 둔 배치와 원본을 다시 쓰기 위해서다. 버킷에 든 파일만큼 S3 저장 요금이 계속 나오므로, 필요 없어지면 `aws s3 rb --force s3://<버킷>`으로 지운다.
+- DB도 이어진다. `down.sh`는 앱을 멈춘 뒤 RDS 스냅샷을 만들고(가장 최근 것 하나만 남긴다) DB를 지운다. `up.sh`는 가장 최근 스냅샷으로 새 DB를 만든다. 버킷의 파일을 가리키는 행(유통사, 배치, 업로드)이 함께 돌아와야 api가 남은 파일을 다시 쓸 수 있어서다. 비밀번호는 매번 새로 만든다. RabbitMQ의 메시지는 이어지지 않으므로, 처리 중인 업로드나 변환이 없을 때 `down.sh`를 실행한다.
+- 노드에서 S3로 가는 요청은 NAT 게이트웨이가 아니라 S3 게이트웨이 엔드포인트(무료)로 간다(`deploy/terraform/network.tf`). NAT 게이트웨이는 지나가는 데이터 GB당 요금을 받는다.
 - `deploy/down.sh`는 무엇을 지울지 보여 주고, 아무것도 지우기 전에 한 번 묻는다. `-auto-approve`를 주면 묻지 않는다.
 - 비밀번호(RDS, RabbitMQ)는 Terraform이 만들어 클러스터의 Secret에 바로 넣는다. `deploy/terraform/terraform.tfstate`에도 들어 있으므로 이 파일은 git에 넣지 않는다.
 - 그래서 Terraform이 만든 자원의 기록(`terraform.tfstate`)은 `up.sh`를 실행한 폴더에만 있다. `down.sh`는 그 폴더에서 실행하고, 그 폴더(worktree)를 지우기 전에 실행한다. 기록이 없으면 `down.sh`는 아무것도 지우지 않고 멈추고, 자원은 AWS 콘솔에서 손으로 지워야 한다.

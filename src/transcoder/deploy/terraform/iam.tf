@@ -4,8 +4,8 @@
 
 locals {
   namespace = "transcoder"
-  media     = aws_s3_bucket.media.arn
-  ingest    = aws_s3_bucket.ingest.arn
+  media     = local.media_bucket_arn
+  ingest    = local.ingest_bucket_arn
 
   # What each app does with storage, from its code.
   app_policies = {

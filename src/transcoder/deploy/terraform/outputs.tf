@@ -18,11 +18,11 @@ output "ecr_repositories" {
 }
 
 output "media_bucket" {
-  value = aws_s3_bucket.media.bucket
+  value = local.media_bucket
 }
 
 output "ingest_bucket" {
-  value = aws_s3_bucket.ingest.bucket
+  value = local.ingest_bucket
 }
 
 output "ingest_events_queue_url" {
@@ -31,4 +31,9 @@ output "ingest_events_queue_url" {
 
 output "db_endpoint" {
   value = aws_db_instance.db.endpoint
+}
+
+output "db_instance" {
+  description = "The database's name in RDS, which deploy/down.sh takes a snapshot of."
+  value       = aws_db_instance.db.identifier
 }
