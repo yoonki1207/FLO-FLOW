@@ -31,7 +31,9 @@ function Player({ uploadId, filename, retry }: Props & { retry: () => void }) {
   const audio = useRef<HTMLAudioElement | null>(null)
   const connection = useRef<ReturnType<typeof connectPlayback> | null>(null)
   const [error, setError] = useState('')
+  const [sourceReady, setSourceReady] = useState(false)
   const [bitrates, setBitrates] = useState<string[]>([])
+  const [selectedLevel, setSelectedLevel] = useState(-1)
   const [duration, setDuration] = useState(0)
   const [position, setPosition] = useState(0)
   const [playing, setPlaying] = useState(false)
@@ -40,7 +42,14 @@ function Player({ uploadId, filename, retry }: Props & { retry: () => void }) {
 
   const attach = useCallback((element: HTMLAudioElement) => {
     audio.current = element
-    const stream = connectPlayback(element, uploadId, setBitrates, setError)
+    const stream = connectPlayback(element, uploadId, {
+      onReady(levels) {
+        setBitrates(levels)
+        setSourceReady(true)
+      },
+      onLevelChange: setSelectedLevel,
+      onError: setError,
+    })
     connection.current = stream
     return () => {
       audio.current = null
@@ -74,9 +83,9 @@ function Player({ uploadId, filename, retry }: Props & { retry: () => void }) {
 
   function playbackStatus() {
     if (error) return '재생 불가'
-    if (!duration || (playing && waiting)) return '불러오는 중…'
+    if (!sourceReady || (playing && waiting)) return '불러오는 중…'
     if (playing) return '재생 중'
-    if (position >= duration) return '재생 완료'
+    if (duration > 0 && position >= duration) return '재생 완료'
     return position > 0 ? '일시정지' : '재생 준비 완료'
   }
 
@@ -100,7 +109,7 @@ function Player({ uploadId, filename, retry }: Props & { retry: () => void }) {
               <select
                 aria-label="음질"
                 className="cursor-pointer appearance-none rounded-md border border-white/25 bg-white/10 py-1.5 pr-6 pl-2.5 text-white hover:bg-white/20"
-                defaultValue="-1"
+                value={selectedLevel}
                 onChange={(event) => connection.current?.setLevel(Number(event.target.value))}
               >
                 <option value="-1">자동</option>
@@ -152,7 +161,7 @@ function Player({ uploadId, filename, retry }: Props & { retry: () => void }) {
                 <button type="button" className="player-icon" aria-label="10초 뒤로" disabled={!duration} onClick={() => seek(position - 10)}>
                   <SkipIcon />
                 </button>
-                <button type="button" aria-label={playing ? '일시정지' : '재생'} disabled={!duration} onClick={togglePlayback}
+                <button type="button" aria-label={playing ? '일시정지' : '재생'} disabled={!sourceReady} onClick={togglePlayback}
                   className="grid size-13 cursor-pointer place-items-center rounded-full bg-white text-indigo-950 transition hover:bg-indigo-100 disabled:opacity-60 sm:size-14">
                   <svg aria-hidden="true" viewBox="0 0 24 24" className="size-7" fill="currentColor">
                     <path d={playing ? 'M5 4h5v16H5zm9 0h5v16h-5z' : 'M7 3.5v17L21 12z'} />

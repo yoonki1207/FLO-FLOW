@@ -13,12 +13,17 @@ function playbackError(status?: number) {
   }
 }
 
+type PlaybackEvents = {
+  onReady: (bitrates: string[]) => void
+  onLevelChange: (level: number) => void
+  onError: (message: string) => void
+}
+
 /** Keep the HLS download and its cleanup tied to this particular audio element. */
 export function connectPlayback(
   audio: HTMLAudioElement,
   uploadId: string,
-  onLevels: (bitrates: string[]) => void,
-  onError: (message: string) => void,
+  { onReady, onLevelChange, onError }: PlaybackEvents,
 ) {
   const url = `/api/v1/uploads/${uploadId}/playback/master.m3u8`
   let player: Hls | undefined
@@ -33,16 +38,23 @@ export function connectPlayback(
       const hls = new Hls({ startLevel: 0, maxBufferLength: 30, maxMaxBufferLength: 30 })
       player = hls
       hls.on(Hls.Events.ERROR, (_, data) => {
-        if (data.fatal) onError(playbackError(data.response?.code))
+        if (data.fatal) {
+          onError(playbackError(data.response?.code))
+        } else {
+          // Recovery can switch a manual selection back to automatic (-1).
+          onLevelChange(hls.manualLevel)
+        }
       })
       // The worker names each directory by its AAC bitrate. BANDWIDTH also includes HLS overhead.
       hls.on(Hls.Events.MANIFEST_PARSED, (_, { levels }) => {
-        onLevels(levels.map((level) => level.url[0].split('/').at(-2)!.replace('k', ' kbps')))
+        onReady(levels.map((level) => level.url[0].split('/').at(-2)!.replace('k', ' kbps')))
       })
       hls.attachMedia(audio)
       hls.loadSource(url)
     } else if (audio.canPlayType('application/vnd.apple.mpegurl')) {
       audio.src = url
+      // The browser can defer loading metadata until the first play() call.
+      onReady([])
     } else {
       onError('이 브라우저는 HLS 재생을 지원하지 않습니다.')
     }
@@ -54,7 +66,9 @@ export function connectPlayback(
 
   return {
     setLevel(index: number) {
-      if (player) player.currentLevel = index
+      if (!player) return
+      player.currentLevel = index
+      onLevelChange(player.manualLevel)
     },
     dispose() {
       disposed = true

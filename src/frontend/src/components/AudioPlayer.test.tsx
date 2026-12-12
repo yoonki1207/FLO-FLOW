@@ -9,6 +9,7 @@ const hls = vi.hoisted(() => ({
   destroy: vi.fn(),
   on: vi.fn(),
   level: vi.fn(),
+  manualLevel: -1,
 }))
 
 vi.mock('hls.js/light', () => ({
@@ -19,11 +20,18 @@ vi.mock('hls.js/light', () => ({
     loadSource = hls.load
     destroy = hls.destroy
     on = hls.on
-    set currentLevel(value: number) { hls.level(value) }
+    get manualLevel() { return hls.manualLevel }
+    set currentLevel(value: number) {
+      hls.manualLevel = value
+      hls.level(value)
+    }
   },
 }))
 
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  hls.manualLevel = -1
+  vi.restoreAllMocks()
+})
 
 const url = '/api/v1/uploads/track/playback/master.m3u8'
 
@@ -38,8 +46,11 @@ test('opens only the playback API, switches levels and releases the player on un
   await waitFor(() => expect(hls.load).toHaveBeenCalledWith(url))
   expect(hls.attach).toHaveBeenCalledWith(audio)
   expect(audio.autoplay).toBe(false)
+  const play = screen.getByRole<HTMLButtonElement>('button', { name: '재생' })
+  expect(play.disabled).toBe(true)
 
   emit('manifest', { levels: [{ url: ['64k/index.m3u8'] }, { url: ['128k/index.m3u8'] }] })
+  expect(play.disabled).toBe(false)
   const quality = screen.getByRole('combobox', { name: '음질' })
   expect(screen.getByText('128 kbps')).toBeTruthy()
   fireEvent.change(quality, { target: { value: '1' } })
@@ -50,6 +61,23 @@ test('opens only the playback API, switches levels and releases the player on un
 
   view.unmount()
   expect(hls.destroy).toHaveBeenCalledTimes(1)
+})
+
+test('shows automatic quality only when hls.js drops the manual selection during recovery', async () => {
+  render(<AudioPlayer uploadId="track" filename="song.wav" />)
+  await waitFor(() => expect(hls.load).toHaveBeenCalledWith(url))
+  emit('manifest', { levels: [{ url: ['64k/index.m3u8'] }, { url: ['128k/index.m3u8'] }] })
+  const quality = screen.getByRole<HTMLSelectElement>('combobox', { name: '음질' })
+  fireEvent.change(quality, { target: { value: '1' } })
+  emit('error', { fatal: false, response: { code: 503 } })
+  expect(quality.value).toBe('1')
+
+  hls.manualLevel = -1
+  emit('error', { fatal: false, response: { code: 404 } })
+  expect(quality.value).toBe('-1')
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(hls.level).toHaveBeenCalledTimes(1)
+  expect(hls.destroy).not.toHaveBeenCalled()
 })
 
 test('explains denied playback and creates a fresh player on retry', async () => {
@@ -78,14 +106,20 @@ test('controls native HLS playback and unloads the media when leaving', async ()
   expect(hls.load).not.toHaveBeenCalled()
   expect(screen.queryByRole('combobox')).toBeNull()
 
-  Object.defineProperty(audio, 'duration', { value: 75 })
-  fireEvent.durationChange(audio)
+  // Native HLS may defer metadata until the user starts playback.
+  expect(screen.getByRole('status').textContent).toContain('재생 준비 완료')
+  expect(screen.getByRole<HTMLInputElement>('slider', { name: '재생 위치' }).disabled).toBe(true)
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '10초 앞으로' }).disabled).toBe(true)
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '10초 뒤로' }).disabled).toBe(true)
   fireEvent.click(screen.getByRole('button', { name: '재생' }))
   expect(play).toHaveBeenCalledTimes(1)
   Object.defineProperty(audio, 'paused', { value: false })
   fireEvent.play(audio)
+  expect(screen.getByRole('status').textContent).toContain('재생 중')
   fireEvent.click(screen.getByRole('button', { name: '일시정지' }))
   expect(pause).toHaveBeenCalledTimes(1)
+  Object.defineProperty(audio, 'duration', { value: 75 })
+  fireEvent.durationChange(audio)
   fireEvent.change(screen.getByLabelText('재생 위치'), { target: { value: '68' } })
   expect(audio.currentTime).toBe(68)
   fireEvent.click(screen.getByRole('button', { name: '10초 앞으로' }))
