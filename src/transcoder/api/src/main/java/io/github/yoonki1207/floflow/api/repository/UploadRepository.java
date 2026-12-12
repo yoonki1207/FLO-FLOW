@@ -1,9 +1,13 @@
 package io.github.yoonki1207.floflow.api.repository;
 
+import io.github.yoonki1207.floflow.api.domain.Distributor;
+import io.github.yoonki1207.floflow.api.domain.Release;
+import io.github.yoonki1207.floflow.api.domain.TranscodeJob;
 import io.github.yoonki1207.floflow.api.domain.Upload;
 import io.github.yoonki1207.floflow.api.domain.UploadStatus;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -12,8 +16,40 @@ import org.springframework.transaction.annotation.Transactional;
 
 public interface UploadRepository extends JpaRepository<Upload, UUID> {
 
-    /** All uploads, newest first. Spring Data writes the query from the method name. */
-    List<Upload> findAllByOrderByCreatedAtDesc();
+    /** Load the playback periods alongside the uploads, including standalone files. */
+    record Details(Upload upload, Release release, Distributor distributor) {
+    }
+
+    String UPLOADS_WITH_RELEASES = """
+            from Upload u
+            left join Track t on t.uploadId = u.id
+            left join Release r on r.id = t.releaseId
+            left join Distributor d on d.id = r.distributorId
+            """;
+
+    @Query("select u, r, d " + UPLOADS_WITH_RELEASES + "order by u.createdAt desc")
+    List<Details> findAllDetailsNewestFirst();
+
+    @Query("select u, r, d " + UPLOADS_WITH_RELEASES + "where u.id = :uploadId")
+    Optional<Details> findDetails(UUID uploadId);
+
+    /** A standalone upload has no release or distributor. An upload awaiting validation has no job. */
+    interface Playback {
+        TranscodeJob getJob();
+
+        Release getRelease();
+
+        Distributor getDistributor();
+    }
+
+    /** One lookup per HLS request. Pick the newest job even when an older one succeeded. */
+    @Query("select j as job, r as release, d as distributor " + UPLOADS_WITH_RELEASES + """
+            left join TranscodeJob j on j.uploadId = u.id
+            where u.id = :uploadId
+            order by j.createdAt desc
+            limit 1
+            """)
+    Optional<Playback> findPlayback(UUID uploadId);
 
     /**
      * Marks every upload created before the cutoff that is still PENDING as FAILED, in one

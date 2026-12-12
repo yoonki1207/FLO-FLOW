@@ -258,11 +258,13 @@ class ReleaseControllerTests {
         TrackResponse first = new TrackResponse(UUID.randomUUID(), 1, 1, "KRA402600001", "봄날", null, "가수A",
                 ParentalWarningType.NOT_EXPLICIT, true, List.of(new Contributor(CreditRole.LYRICIST, "김작사")),
                 new UploadResponse(firstUpload, "01-bomnal.flac", 10, UploadStatus.READY, null, createdAt,
-                        new TranscodeJobResponse(UUID.randomUUID(), TranscodeJobStatus.SUCCEEDED, "hls/u/j/master.m3u8")),
+                        new TranscodeJobResponse(UUID.randomUUID(), TranscodeJobStatus.SUCCEEDED, "hls/u/j/master.m3u8"),
+                        true),
                 true);
         TrackResponse second = new TrackResponse(UUID.randomUUID(), 1, 2, "KRA402600002", "봄날 (Inst.)", "Inst.",
                 "가수A", ParentalWarningType.NOT_EXPLICIT, false, List.of(),
-                new UploadResponse(secondUpload, "02-bomnal-inst.wav", 10, UploadStatus.REJECTED, "Not PCM.", createdAt, null),
+                new UploadResponse(secondUpload, "02-bomnal-inst.wav", 10, UploadStatus.REJECTED, "Not PCM.",
+                        createdAt, null, false),
                 false);
         return new ReleaseResponse(UUID.randomUUID(), DISTRIBUTOR_ID, "A-1001", "8800000000017", ReleaseType.SINGLE,
                 "봄날", "가수A", "봄레이블", "Ballad", LocalDate.of(2026, 3, 1), null, "℗ 2026 봄레이블",

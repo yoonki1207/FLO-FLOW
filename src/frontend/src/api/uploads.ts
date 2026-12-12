@@ -19,6 +19,7 @@ export type Upload = {
   failureReason: string | null
   createdAt: string
   transcode: TranscodeJob | null
+  playable: boolean
 }
 
 export async function fetchUploads(): Promise<Upload[]> {

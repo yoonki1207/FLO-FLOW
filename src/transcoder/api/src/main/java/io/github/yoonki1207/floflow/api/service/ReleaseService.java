@@ -161,7 +161,7 @@ public class ReleaseService {
     }
 
     /**
-     * Whether a track can be streamed at the given moment. It can when all three hold:
+     * A standalone upload needs only a successful transcode. A release track needs all three:
      * <ol>
      *   <li>the moment is inside the release's availability period. The start is included and
      *       the end is not; no end means the period does not end.</li>
@@ -175,12 +175,17 @@ public class ReleaseService {
      * @param latestJob the newest transcode job of the track's upload, or null if it has none
      */
     static boolean playable(Release release, Distributor distributor, TranscodeJob latestJob, Instant now) {
+        if (latestJob == null || latestJob.getStatus() != TranscodeJobStatus.SUCCEEDED) {
+            return false;
+        }
+        if (release == null) {
+            return true;
+        }
         boolean available = !now.isBefore(release.getAvailableFrom())
                 && (release.getAvailableUntil() == null || now.isBefore(release.getAvailableUntil()));
         boolean underContract = !now.isBefore(distributor.getContractStartsAt())
                 && (distributor.getContractEndsAt() == null || now.isBefore(distributor.getContractEndsAt()));
-        boolean transcoded = latestJob != null && latestJob.getStatus() == TranscodeJobStatus.SUCCEEDED;
-        return available && underContract && transcoded;
+        return available && underContract;
     }
 
     /** What one delivery wrote, kept so the response needs no second read. */
@@ -249,6 +254,7 @@ public class ReleaseService {
                 .sorted(Comparator.comparingInt(Track::getDiscNumber).thenComparingInt(Track::getTrackNumber))
                 .map(track -> {
                     TranscodeJob latestJob = latestJobs.get(track.getUploadId());
+                    boolean playable = playable(release, distributor, latestJob, now);
                     List<Contributor> contributors = creditsByTrack.getOrDefault(track.getId(), List.of()).stream()
                             // An enum sorts in the order its values are declared.
                             .sorted(Comparator.comparing(TrackCredit::getRole)
@@ -259,8 +265,7 @@ public class ReleaseService {
                             track.getIsrc(), track.getTitle(), track.getVersionTitle(), track.getDisplayArtist(),
                             track.isExplicit() ? ParentalWarningType.EXPLICIT : ParentalWarningType.NOT_EXPLICIT,
                             track.isTitleTrack(), contributors,
-                            UploadResponse.from(uploadsById.get(track.getUploadId()), latestJob),
-                            playable(release, distributor, latestJob, now));
+                            UploadResponse.from(uploadsById.get(track.getUploadId()), latestJob, playable), playable);
                 })
                 .toList();
 

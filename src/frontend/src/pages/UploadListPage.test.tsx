@@ -14,6 +14,7 @@ test('shows each upload the api returns', async () => {
       status: 'READY',
       failureReason: null,
       createdAt: '2026-12-10T01:00:00Z',
+      playable: true,
       transcode: {
         id: 'bf6f7b8f-8872-4c57-be71-0f2782259cd6',
         status: 'SUCCEEDED',
@@ -21,6 +22,7 @@ test('shows each upload the api returns', async () => {
       },
     },
   ]
+  uploads.push({ ...uploads[0], id: 'expired', filename: 'expired.wav', playable: false })
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(uploads)))
 
   render(
@@ -32,6 +34,8 @@ test('shows each upload the api returns', async () => {
   )
 
   expect(await screen.findByText('pretty lies.wav')).toBeTruthy()
-  expect(screen.getByText('READY')).toBeTruthy()
-  expect(screen.getByText('SUCCEEDED')).toBeTruthy()
+  expect(screen.getByRole('link', { name: /재생 화면 열기/ }).getAttribute('href')).toBe(`/uploads/${uploads[0].id}`)
+  expect(screen.getByRole('link', { name: 'expired.wav' }).getAttribute('href')).toBe('/uploads/expired')
+  expect(screen.getAllByText('READY')).toHaveLength(2)
+  expect(screen.getAllByText('SUCCEEDED')).toHaveLength(2)
 })

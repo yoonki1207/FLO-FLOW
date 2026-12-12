@@ -1,0 +1,86 @@
+.player {
+  color-scheme: dark;
+  background: radial-gradient(ellipse at 12% 15%, #484087, transparent 65%),
+    linear-gradient(120deg, #26244e, #16182e 90%);
+}
+
+.player-icon {
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  cursor: pointer;
+  border-radius: 50%;
+}
+
+.player-icon:hover {
+  background: #ffffff18;
+}
+
+.player-range {
+  display: block;
+  appearance: none;
+  cursor: pointer;
+  height: 1.5rem;
+  background: linear-gradient(#c4baff, #c4baff) left center no-repeat,
+    linear-gradient(#ffffff42, #ffffff42) left center / 100% 4px no-repeat;
+}
+
+.player select option {
+  background: #191930;
+  color: white;
+}
+
+.player-range::-webkit-slider-thumb {
+  appearance: none;
+  border-radius: 50%;
+  width: 12px;
+  height: 12px;
+  background: white;
+}
+
+.player-range::-moz-range-thumb {
+  border: 0;
+  border-radius: 50%;
+  width: 12px;
+  height: 12px;
+  background: white;
+}
+
+.record-sleeve {
+  position: relative;
+  width: 100%;
+  max-width: 17rem;
+  margin-inline: auto;
+}
+
+.record-sleeve img {
+  position: relative;
+  width: 82%;
+  border-radius: 6%;
+  box-shadow: 0 10px 24px #08062455;
+}
+
+.record {
+  position: absolute;
+  right: 0;
+  top: 3%;
+  aspect-ratio: 1;
+  height: 94%;
+  border-radius: 50%;
+  border: 2px solid #0e0d19;
+  box-shadow: 0 5px 12px #08062466;
+  background: repeating-radial-gradient(#12121a55 0 1px, transparent 1px 3px),
+    conic-gradient(#11111c, #54526b 15%, #12121c 25%, #242239 37%, #0a0a12 49%, #424054 65%, #11111c 80%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .spinning {
+    animation: spin 5s linear infinite;
+  }
+}
+
+@media (max-width: 24rem) {
+  .player-icon { width: 2rem; }
+  .volume-range { width: 2.5rem; }
+}

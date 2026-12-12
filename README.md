@@ -2,7 +2,7 @@
 
 ## 개요
 
-- 음원을 제공하는 업체부터 음악을 듣는 고객까지의 파이프라인입니다. (고객 재생 화면은 아직 없습니다)
+- 유통사가 전달한 음원을 검증하고 변환해 웹에서 재생하는 파이프라인입니다.
 
 ## 목적
 
@@ -50,6 +50,7 @@ Observability  Prometheus 3.16
                Micrometer 1.18
 Frontend       TypeScript 6.0
                React 19.3
+               hls.js 1.7
                Vite 8.4
                Node.js 25.6
 
@@ -157,6 +158,12 @@ AWS 배포에서는 `deploy/up.sh`가 이 값들을 쿠버네티스 ConfigMap으
     samples/ingest/deliver.sh   # HTTP로 앨범 전달: 견본 유통사 2곳 등록, 견본 전달 6건
     samples/ingest/drop.sh      # S3 배치 전달: 견본 유통사 등록, 계정 생성, ingest 버킷에 배치 업로드
    ```
+
+### 음원 재생
+
+업로드 목록에서 재생 아이콘이 붙은 파일 이름을 선택하면 상세 화면(`/uploads/{id}`)에 플레이어가 표시된다. 새로 파일을 올렸다면 변환이 끝나면 같은 화면에 플레이어가 나타난다. 재생 버튼을 누르면 음악이 시작된다.
+
+재생 위치를 드래그하거나 10초씩 앞뒤로 이동할 수 있다. hls.js는 연결 상태에 맞춰 음질을 자동으로 조절하며 64, 128, 256kbps 중 하나를 직접 선택할 수도 있다. 브라우저의 내장 HLS 기능으로 재생할 때는 브라우저가 음질을 선택한다.
 
 API 사용법과 상태 값은 [src/transcoder/README.md](src/transcoder/README.md)에 있다.
 
