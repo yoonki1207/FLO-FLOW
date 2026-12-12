@@ -20,19 +20,17 @@
 #      apps, so nothing writes to the database after step 3 copies it. KEDA's settings and its
 #      metrics API go here too, while its pods still run, or deleting the namespace would hang.
 #   2. The IAM users scripts/add-distributor-account-aws.sh made for distributors.
-#   3. A snapshot of the database. Once it is ready, older snapshots of it are deleted.
+#   3. A snapshot of the database. Once it is ready, older snapshots from this script are deleted.
 #   4. Then terraform destroy deletes the rest.
 #
 # Messages waiting in RabbitMQ are lost with it, so run this when no upload or transcode is in progress.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
+source "$HERE/persistence.sh"
+jq --version >/dev/null
 export KUBECONFIG="$HERE/kubeconfig"
 ALLOWED_CIDR="$(curl -sSf https://checkip.amazonaws.com)/32"
-
-tf() {
-  terraform -chdir="$HERE/terraform" "$@"
-}
 
 # Without Terraform's record there is no cluster to clean up and nothing for Terraform to destroy,
 # yet step 2 would still delete the distributor accounts of the deployment that does exist.
@@ -43,14 +41,18 @@ if [[ -z "$CLUSTER" ]]; then
   exit 1
 fi
 REGION="$(tf output -raw region)"
-MEDIA_BUCKET="$(tf output -raw media_bucket)"
-INGEST_BUCKET="$(tf output -raw ingest_bucket)"
+check_state
+DB="$CLUSTER"
+if [[ "$STATE" == *aws_db_instance.db* ]]; then
+  DB="$(tf output -raw db_instance)"
+fi
+read_buckets
 
 # Step 1 needs the cluster while its namespace is still there. The cluster's API accepts only the
 # address that was allowed in up.sh, so stop now rather than delete the rest and leave the load
 # balancer and the disk behind.
 APPS=false
-if [[ -n "$(tf state list kubernetes_namespace_v1.transcoder)" ]]; then
+if [[ "$STATE" == *kubernetes_namespace_v1.transcoder* ]]; then
   aws eks update-kubeconfig --region "$REGION" --name "$CLUSTER" --kubeconfig "$KUBECONFIG" >/dev/null
   if ! kubectl get namespace transcoder >/dev/null; then
     echo "Cannot reach the cluster $CLUSTER. If this computer's address changed since deploy/up.sh" >&2
@@ -68,6 +70,7 @@ if [[ " $* " != *" -auto-approve "* ]]; then
   echo "accounts. None of it can be brought back, except the database: a snapshot of it stays, and"
   echo "the next deploy/up.sh makes the database from it. The S3 buckets $MEDIA_BUCKET and"
   echo "$INGEST_BUCKET stay, with their files."
+  echo "Older snapshots created by this script for this deployment will be deleted."
   read -r -p "Type yes to delete: " answer || true
   if [[ "${answer:-}" != yes ]]; then
     echo "Nothing was deleted."
@@ -108,21 +111,26 @@ for user in $(aws iam list-users --path-prefix /transcoder/distributors/ --query
 done
 
 echo "== Database snapshot"
-# Taken after step 1 stopped the apps. A snapshot made by hand stays when the database is deleted,
-# unlike the daily backups (which are off anyway). Only the newest one is kept: deploy/up.sh uses
-# only that one, and each costs by the GB-month.
+# Take the snapshot after the apps stop. Check that up.sh can find it with the right buckets
+# before removing any previous backup or destroying the database.
 SNAPSHOT=""
-if [[ -n "$(tf state list aws_db_instance.db)" ]]; then
-  DB="$(tf output -raw db_instance)"
+if [[ "$STATE" == *aws_db_instance.db* ]]; then
   SNAPSHOT="$DB-$(date +%Y%m%d%H%M%S)"
   aws rds create-db-snapshot --region "$REGION" --db-instance-identifier "$DB" \
-    --db-snapshot-identifier "$SNAPSHOT" >/dev/null
+    --db-snapshot-identifier "$SNAPSHOT" \
+    --tags Key=ManagedBy,Value=flo-flow-deploy "Key=BucketSuffix,Value=$BUCKET_SUFFIX" >/dev/null
   # Takes a few minutes. If it fails, the script stops here and nothing below is deleted.
   aws rds wait db-snapshot-available --region "$REGION" --db-snapshot-identifier "$SNAPSHOT"
+  SNAPSHOTS="$(managed_snapshots)"
+  if ! jq -e --arg id "$SNAPSHOT" --arg suffix "$BUCKET_SUFFIX" \
+      'last.id == $id and last.suffix == $suffix' <<<"$SNAPSHOTS" >/dev/null; then
+    echo "Cannot confirm $SNAPSHOT as the latest restore point. Keeping the database and all backups." >&2
+    exit 1
+  fi
   echo "took $SNAPSHOT"
-  for old in $(aws rds describe-db-snapshots --region "$REGION" --snapshot-type manual \
-      --query "DBSnapshots[?DBInstanceIdentifier=='$DB' && DBSnapshotIdentifier!='$SNAPSHOT'].DBSnapshotIdentifier" \
-      --output text); do
+  OLD_SNAPSHOTS="$(jq -r --arg suffix "$BUCKET_SUFFIX" \
+    '.[:-1][] | select(.suffix == $suffix) | .id' <<<"$SNAPSHOTS")"
+  for old in $OLD_SNAPSHOTS; do
     aws rds delete-db-snapshot --region "$REGION" --db-snapshot-identifier "$old" >/dev/null
     echo "deleted the older snapshot $old"
   done
@@ -131,7 +139,8 @@ fi
 echo "== Terraform"
 # Already asked above (or told not to), so Terraform does not ask again. Other arguments go on to
 # terraform destroy.
-tf destroy -input=false -auto-approve -var "allowed_cidr=$ALLOWED_CIDR" "$@"
+tf destroy -input=false -auto-approve -var "allowed_cidr=$ALLOWED_CIDR" "$@" \
+  -var "region=$REGION" -var "name=$CLUSTER" -var "bucket_suffix=$BUCKET_SUFFIX"
 
 echo "== Left over"
 # Anything still tagged as Terraform's (Project) or as the cluster's (EKS tags what Auto Mode makes:
@@ -144,7 +153,7 @@ for tag in Project=transcoder eks:eks-cluster-name=transcoder; do
 done
 
 echo "== Kept"
-# The buckets and the snapshot carry no Project tag, so they are not in the list above.
+# Buckets adopted from older deployments may still carry a Project tag.
 echo "$MEDIA_BUCKET and $INGEST_BUCKET keep their files, and the database snapshot"
 echo "${SNAPSHOT:-(none taken)} its rows, for the next deploy/up.sh. They cost by the GB-month until"
 echo "they are deleted, which cannot be undone:"

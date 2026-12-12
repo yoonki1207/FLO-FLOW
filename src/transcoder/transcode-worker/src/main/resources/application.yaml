@@ -2,6 +2,9 @@
 spring:
   application:
     name: transcoder-transcode-worker
+  lifecycle:
+    # Keep the app alive while RabbitConfig lets the listener finish its current job (15 minutes).
+    timeout-per-shutdown-phase: 16m
   rabbitmq:
     host: ${RABBITMQ_HOST:localhost}
     port: ${RABBITMQ_PORT:5672}

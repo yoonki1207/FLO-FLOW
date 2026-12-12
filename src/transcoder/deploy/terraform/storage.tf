@@ -4,15 +4,29 @@
 # leaves them, so the uploaded batches and the stored originals outlive the cluster and a test can
 # start again without uploading everything again. Terraform only knows their names.
 #
-# The names are fixed, not random, so every run of up.sh finds the same buckets, from any folder:
-# Terraform's record is only in the folder up.sh ran in, and the buckets must not depend on it.
-# Bucket names are shared by every AWS account in the world; the account number keeps these apart.
+# Older deployments made buckets with force_destroy. Forget them without deleting their objects.
+# up.sh --migrate-buckets keeps using their original names, including on the next restore.
+removed {
+  from = aws_s3_bucket.media
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = aws_s3_bucket.ingest
+  lifecycle {
+    destroy = false
+  }
+}
+
 locals {
+  bucket_suffix = coalesce(var.bucket_suffix, data.aws_caller_identity.current.account_id)
   # Originals and HLS renditions: storage.s3.bucket in the apps' settings.
-  media_bucket = "${var.name}-media-${data.aws_caller_identity.current.account_id}"
+  media_bucket = "${var.name}-media-${local.bucket_suffix}"
   # Where distributors upload their batches: ingest.bucket in the api's settings. The api sets its
   # expiry rule and its event settings itself at every start (S3Config), so they are not here.
-  ingest_bucket = "${var.name}-ingest-${data.aws_caller_identity.current.account_id}"
+  ingest_bucket = "${var.name}-ingest-${local.bucket_suffix}"
 
   media_bucket_arn  = "arn:aws:s3:::${local.media_bucket}"
   ingest_bucket_arn = "arn:aws:s3:::${local.ingest_bucket}"

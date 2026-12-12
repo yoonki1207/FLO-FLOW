@@ -173,6 +173,9 @@ spec:
         karpenter.sh/do-not-disrupt: "true"
     spec:
       serviceAccountName: transcode-worker
+      # A scale-down can pick a busy worker. Give Spring its 16-minute shutdown phase plus
+      # a minute to close the remaining resources. An idle worker can exit immediately.
+      terminationGracePeriodSeconds: 1020
       # Kubernetes would otherwise give the pod a variable per Service, such as
       # RABBITMQ_PORT=tcp://10.x.x.x:5672 for the Service "rabbitmq". That one is also the
       # name application.yaml reads the port from, and the app fails to start.

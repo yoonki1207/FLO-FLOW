@@ -1,8 +1,11 @@
 package io.github.yoonki1207.floflow.transcodeworker.config;
 
 import io.github.yoonki1207.floflow.common.TranscodeQueues;
+import java.time.Duration;
 import org.springframework.amqp.core.Queue;
 import org.springframework.amqp.core.QueueBuilder;
+import org.springframework.amqp.rabbit.config.ContainerCustomizer;
+import org.springframework.amqp.rabbit.listener.SimpleMessageListenerContainer;
 import org.springframework.amqp.support.converter.JacksonJsonMessageConverter;
 import org.springframework.amqp.support.converter.MessageConverter;
 import org.springframework.context.annotation.Bean;
@@ -10,6 +13,16 @@ import org.springframework.context.annotation.Configuration;
 
 @Configuration
 public class RabbitConfig {
+
+    /**
+     * Scaling down can stop a busy pod. Stop taking requests and give the current one time for
+     * ffmpeg (up to ten minutes), S3 transfers and the result confirm before closing its channel.
+     * Closing it earlier requeues the request and another worker starts the transcode from scratch.
+     */
+    @Bean
+    ContainerCustomizer<SimpleMessageListenerContainer> transcodeShutdownTimeout() {
+        return container -> container.setShutdownTimeout(Duration.ofMinutes(15).toMillis());
+    }
 
     // Spring creates each queue on the broker if it is missing. The api declares the same four
     // queues, so it does not matter which app starts first, and the declarations must match

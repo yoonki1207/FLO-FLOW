@@ -4,8 +4,9 @@
 #
 #   deploy/up.sh                  asks before Terraform changes anything
 #   deploy/up.sh -auto-approve    does not ask (passed on to terraform apply)
+#   deploy/up.sh --migrate-buckets    keep the two buckets from an older deployment in place
 #
-# Needs terraform, the AWS CLI signed in (aws login), docker, kubectl, envsubst, and curl. Running
+# Needs terraform, the AWS CLI signed in (aws login), docker, kubectl, envsubst, jq and curl. Running
 # it again after a change builds new images and rolls them out; Terraform changes only what changed.
 #
 # From the moment Terraform has created the resources, AWS charges for them by the hour. deploy/down.sh
@@ -14,6 +15,12 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
+source "$HERE/persistence.sh"
+MIGRATE=""
+if [[ "${1:-}" == --migrate-buckets ]]; then
+  MIGRATE="$1"
+  shift
+fi
 TRANSCODER="$HERE/.."
 FRONTEND="$TRANSCODER/../frontend"
 # The KEDA release installed into the cluster. 2.21 is tested with Kubernetes 1.34 to 1.36; the
@@ -28,27 +35,66 @@ export KUBECONFIG="$HERE/kubeconfig"
 ALLOWED_CIDR="$(curl -sSf https://checkip.amazonaws.com)/32"
 export ALLOWED_CIDR
 echo "== Terraform (allowing $ALLOWED_CIDR)"
-terraform -chdir="$HERE/terraform" init -input=false >/dev/null
+tf init -input=false >/dev/null
 
-# The newest snapshot deploy/down.sh took of the database, if any. A new database is made from it,
-# so its rows still match the files kept in the S3 buckets; a database that exists stays as it is.
-# The region and the database's name come from Terraform's settings, since on a first run nothing
-# exists yet to ask.
-setting() {
-  terraform -chdir="$HERE/terraform" console -var "allowed_cidr=$ALLOWED_CIDR" <<<"$1" | tr -d '"'
+# Ask Terraform for the same variables apply will use. Pass variable flags in order and omit
+# apply-only flags such as -auto-approve, which console does not accept.
+settings() {
+  local args=(-var "allowed_cidr=$ALLOWED_CIDR")
+  while (( $# )); do
+    case "$1" in
+      -var|--var|-var-file|--var-file) args+=("$1" "$2"); shift ;;
+      -var=*|--var=*|-var-file=*|--var-file=*) args+=("$1") ;;
+    esac
+    shift
+  done
+  tf console "${args[@]}" <<<'jsonencode([var.name, var.region, var.db_snapshot, var.bucket_suffix])' |
+    jq -er 'fromjson | join("|")'
 }
-DB_SNAPSHOT="$(aws rds describe-db-snapshots --region "$(setting var.region)" --snapshot-type manual \
-  --query "reverse(sort_by(DBSnapshots[?DBInstanceIdentifier=='$(setting var.name)' && Status=='available'], &SnapshotCreateTime))[0].DBSnapshotIdentifier" \
-  --output text)"
-if [[ "$DB_SNAPSHOT" == None ]]; then
-  DB_SNAPSHOT=""
+SETTINGS="$(settings "$@")"
+IFS='|' read -r DB REGION DB_SNAPSHOT BUCKET_SUFFIX <<<"$SETTINGS"
+
+# An empty worktree has no state file and 'state list' would fail. Once deployed, the bucket
+# names in the outputs must survive both the migration and any subsequent apply.
+STATE=""
+HAS_OUTPUTS="$(tf output -json | jq 'length')"
+if [[ -f "$HERE/terraform/terraform.tfstate" || "$HAS_OUTPUTS" != 0 ]]; then
+  check_state "$MIGRATE"
 fi
-echo "Database snapshot: ${DB_SNAPSHOT:-none (a new database starts empty)}"
-terraform -chdir="$HERE/terraform" apply -input=false -var "allowed_cidr=$ALLOWED_CIDR" \
-  -var "db_snapshot=$DB_SNAPSHOT" "$@"
+if [[ "$STATE" == *aws_s3_bucket.* || "$STATE" == *aws_db_instance.db* ]]; then
+  read_buckets
+  PREVIOUS_REGION="$(tf output -raw region)"
+  if [[ "$PREVIOUS_REGION" != "$REGION" ]]; then
+    echo "This deployment is in $PREVIOUS_REGION. Check the region before applying." >&2
+    exit 1
+  fi
+elif [[ -n "$MIGRATE" ]]; then
+  echo "No existing deployment to migrate. Run this in the original deployment folder." >&2
+  exit 1
+fi
+
+if [[ "$STATE" == *aws_db_instance.db* && -z "$DB_SNAPSHOT" ]]; then
+  # A database missing outside Terraform would be recreated empty during apply.
+  aws rds describe-db-instances --region "$REGION" --db-instance-identifier "$DB" >/dev/null
+  echo "Keeping database $DB"
+elif [[ -z "$DB_SNAPSHOT" ]]; then
+  SNAPSHOTS="$(managed_snapshots)"
+  DB_SNAPSHOT="$(jq -r 'last.id // empty' <<<"$SNAPSHOTS")"
+  if [[ -n "$DB_SNAPSHOT" ]]; then
+    BUCKET_SUFFIX="$(jq -er 'last.suffix | select(length > 0)' <<<"$SNAPSHOTS")"
+  else
+    check_empty_media
+    echo "Creating an empty database"
+  fi
+fi
+if [[ -n "$DB_SNAPSHOT" ]]; then
+  echo "Database snapshot: $DB_SNAPSHOT"
+fi
+tf apply -input=false -var "allowed_cidr=$ALLOWED_CIDR" "$@" \
+  -var "db_snapshot=$DB_SNAPSHOT" -var "bucket_suffix=$BUCKET_SUFFIX"
 
 output() {
-  terraform -chdir="$HERE/terraform" output -raw "$1"
+  tf output -raw "$1"
 }
 REGION="$(output region)"
 CLUSTER="$(output cluster_name)"

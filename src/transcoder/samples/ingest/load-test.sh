@@ -10,7 +10,7 @@
 # 24 tracks and 1.02 GB. The audio is noise, different in each channel: harder to encode than music,
 # so the times are on the slow side.
 #
-# Needs ffmpeg, curl, jq, terraform, and the AWS CLI signed in as an administrator, against what
+# Needs ffmpeg, curl, jq, uuidgen, terraform, and the AWS CLI signed in as an administrator, against what
 # deploy/up.sh set up. Start it a few minutes after deploy/up.sh: the api sets the bucket's event
 # settings at its start, and a signal file uploaded in the first minutes after that can be dropped.
 #
@@ -21,7 +21,8 @@
 #
 # The clock starts when the signal file is uploaded. Every POLL seconds (default 10) the script asks
 # the api how far the batch and its tracks are, and prints a line when something changed. It stops
-# when every track of the albums the api took in is transcoded, rejected, or failed.
+# when every track of the albums the api took in is transcoded, rejected, or failed. It reports
+# throughput only if all the requested tracks were transcoded, and exits with an error otherwise.
 set -euo pipefail
 
 API="${API:?Set API to the load balancer address deploy/up.sh printed}"
@@ -103,7 +104,9 @@ tracks() {
 
 echo "== Batch of $GB GB: $ALBUMS albums, $TRACKS tracks"
 
-DISTRIBUTOR="$(jq -n --arg name "Load Test $GB GB ($(date +%Y%m%d%H%M%S))" \
+# Concurrent runs need distinct distributor names and file name prefixes in the shared uploads list.
+BATCH="$(uuidgen)"
+DISTRIBUTOR="$(jq -n --arg name "Load Test $GB GB ($BATCH)" \
     '{name: $name, contractStartsAt: "2026-01-01T00:00:00+09:00", contractEndsAt: null}' |
   curl -sS --fail-with-body -H 'Content-Type: application/json' -d @- "$API/api/v1/distributors" |
   jq -r '.id')"
@@ -115,7 +118,6 @@ for attempt in $(seq 1 30); do
     >/dev/null 2>&1 && break
   sleep 2
 done
-BATCH="$(date +%Y%m%d%H%M%S)"
 echo "Distributor: $DISTRIBUTOR"
 echo "Batch:       $BUCKET/$DISTRIBUTOR/$BATCH/"
 
@@ -184,6 +186,11 @@ while true; do
     break
   fi
 done
+
+if (( transcoded != TRACKS )); then
+  echo "Only $transcoded of $TRACKS tracks were transcoded. Skipping throughput for this incomplete batch." >&2
+  exit 1
+fi
 
 echo "== Result (times after the signal file; the last two are to within $POLL seconds)"
 detected="$(seconds_of "$(jq -r '.detectedAt' <<<"$info")")"
