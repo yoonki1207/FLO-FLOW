@@ -30,10 +30,10 @@ spec:
           values: ["6"]
   # A ceiling on what this pool may start at once, so a mistake cannot run up a large bill. The
   # other apps fit on two 2-core nodes (4), and each transcode-worker asks for a core of its own,
-  # which on a 2-core node leaves no room for a second: KEDA's maximum of 4 (autoscaling.yaml)
-  # needs up to 4 more such nodes (8).
+  # which on a 2-core node leaves no room for a second: KEDA's maximum of 8 (autoscaling.yaml)
+  # needs up to 8 more such nodes (16).
   limits:
-    cpu: "12"
+    cpu: "20"
   disruption:
     # Moves pods together and stops nodes that are left empty or nearly so.
     consolidationPolicy: WhenEmptyOrUnderutilized

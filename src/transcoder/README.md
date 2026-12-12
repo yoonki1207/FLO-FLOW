@@ -133,7 +133,7 @@ api, worker, transcode-worker → S3 (media 버킷: originals/, hls/)
 - 로컬의 MinIO 대신 S3를 쓴다. S3는 RabbitMQ로 버킷 알림을 보내지 못해서 SQS로 보내고, api의 `IngestBucketEventSqsListener`가 받는다.
 - 앱은 S3·SQS 접근에 고정 키를 쓰지 않는다. 앱마다 IAM 역할이 있고 EKS Pod Identity가 파드에 임시 자격 증명을 준다(`deploy/terraform/iam.tf`).
 - ALB와 클러스터 API는 `up.sh`를 실행한 컴퓨터의 IP에서만 접근할 수 있다. api에 로그인이 없어서다.
-- transcode-worker 개수는 KEDA가 정한다(`deploy/k8s/autoscaling.yaml`). RabbitMQ의 `transcode.requests` 큐에 있는 작업(기다리는 것과 변환 중인 것) 하나에 1개씩, 최소 1개에서 최대 4개까지 띄운다. transcode-worker 하나가 CPU 코어 하나를 예약하므로 Karpenter가 그만큼 노드를 더 띄우고, 큐가 빈 뒤 약 5분이 지나면 1개로 줄이고 빈 노드를 내린다. `kubectl scale`로 바꾼 개수는 KEDA가 곧 되돌린다. 개수를 고정하려면 `minReplicaCount`와 `maxReplicaCount`를 같은 값으로 둔다.
+- transcode-worker 개수는 KEDA가 정한다(`deploy/k8s/autoscaling.yaml`). RabbitMQ의 `transcode.requests` 큐에 있는 작업(기다리는 것과 변환 중인 것) 하나에 1개씩, 최소 1개에서 최대 8개까지 띄운다. transcode-worker 하나가 CPU 코어 하나를 예약하므로 Karpenter가 그만큼 노드를 더 띄우고, 큐가 빈 뒤 약 5분이 지나면 1개로 줄이고 빈 노드를 내린다. `kubectl scale`로 바꾼 개수는 KEDA가 곧 되돌린다. 개수를 고정하려면 `minReplicaCount`와 `maxReplicaCount`를 같은 값으로 둔다.
 
 필요: AWS CLI(`aws login`으로 로그인), Terraform 1.15 이상, Docker, kubectl, envsubst
 

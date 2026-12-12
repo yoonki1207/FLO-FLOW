@@ -31,8 +31,9 @@ spec:
   # One stays, so a single upload is transcoded at once, without waiting for a pod to start.
   minReplicaCount: 1
   # Each transcode-worker asks for a core of its own (apps.yaml), so at most this many more nodes:
-  # the NodePool's CPU ceiling (cluster.yaml) leaves room for them.
-  maxReplicaCount: 4
+  # the NodePool's CPU ceiling (cluster.yaml) leaves room for them. Measured on 1 GB: 8 took 55
+  # seconds, 12 took 47, held back by how fast the api copies tracks in and the worker checks them.
+  maxReplicaCount: 8
   triggers:
     - type: rabbitmq
       metadata:
