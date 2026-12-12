@@ -74,7 +74,7 @@ AWS            EKS 1.37 (Auto Mode), RDS (MySQL 8.4), S3, SQS, ECR
 | Docker            | Compose 포함                        | 로컬 인프라, Testcontainers 테스트                                          |
 | FFmpeg            | `ffmpeg`, `ffprobe`가 PATH에 있어야 한다 | worker, transcode-worker와 그 테스트                                     |
 | Node.js, npm      | 25                                | frontend                                                            |
-| curl, jq, openssl |                                   | `samples/ingest/`의 견본 스크립트                                          |
+| curl, jq, openssl, uuidgen |                           | `samples/ingest/`의 견본 스크립트. AWS 배포에도 curl과 jq가 필요하다 |
 | AWS CLI, Terraform, kubectl, envsubst | Terraform 1.15 이상 | AWS 배포(`deploy/up.sh`, `deploy/down.sh`)만. 로컬 개발에는 필요 없다 |
 
 
@@ -196,10 +196,11 @@ cd src/frontend && npm run lint        # 프론트엔드 린트
 ```sh
 deploy/up.sh     # 자원 만들기, 이미지 빌드와 push, 배포. 끝에 접속 주소(ALB)를 출력한다
 KUBECONFIG=deploy/kubeconfig kubectl -n transcoder get pods
-deploy/down.sh   # 전부 지운다
+deploy/down.sh   # S3 버킷 두 개와 DB 스냅샷을 남기고 배포 자원을 지운다
 ```
 
-- 자원이 있는 동안 시간당 요금이 나온다. 다 쓰면 `deploy/down.sh`로 지운다.
+- 처리가 끝나면 `deploy/down.sh`로 시간당 요금이 나가는 자원을 지운다. 보관한 S3 파일과 DB 스냅샷에는 저장 요금이 계속 나온다.
+- 예전 배포에서 Terraform이 버킷을 관리하고 있다면 같은 폴더에서 `deploy/up.sh --migrate-buckets`를 한 번 실행한다. 기존 버킷과 파일은 그대로 쓴다.
 - `down.sh`는 `up.sh`를 실행한 폴더(worktree)에서 실행한다. Terraform이 만든 자원의 기록(`deploy/terraform/terraform.tfstate`)이 git에 없고 그 폴더에만 있다.
 - 접속 주소와 클러스터 API는 `up.sh`를 실행한 컴퓨터의 IP에서만 열린다. api에 로그인이 없어서다.
 

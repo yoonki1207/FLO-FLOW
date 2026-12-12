@@ -1,0 +1,51 @@
+# How many transcode-workers run: KEDA (installed by deploy/up.sh) reads how many transcode jobs
+# are in RabbitMQ and sets the Deployment's replicas from that, through a HorizontalPodAutoscaler
+# it makes. deploy/up.sh applies this file after apps.yaml.
+#
+# kubectl scale on transcode-worker is undone by KEDA within seconds. To run a fixed number, set
+# minReplicaCount and maxReplicaCount to it.
+
+# How KEDA signs in to RabbitMQ: with the apps' account, from the secret Terraform makes.
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: rabbitmq
+  namespace: transcoder
+spec:
+  secretTargetRef:
+    - parameter: username
+      name: rabbitmq
+      key: username
+    - parameter: password
+      name: rabbitmq
+      key: password
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: transcode-worker
+  namespace: transcoder
+spec:
+  scaleTargetRef:
+    name: transcode-worker
+  # One stays, so a single upload is transcoded at once, without waiting for a pod to start.
+  minReplicaCount: 1
+  # Each transcode-worker asks for a core of its own (apps.yaml), so at most this many more nodes:
+  # the NodePool's CPU ceiling (cluster.yaml) leaves room for them. Measured on 1 GB: 8 took 55
+  # seconds, 12 took 47, held back by how fast the api copies tracks in and the worker checks them.
+  maxReplicaCount: 8
+  triggers:
+    - type: rabbitmq
+      metadata:
+        # The management API, not AMQP: only it also counts the jobs being transcoded right now
+        # (delivered, not yet acknowledged). Counted with the waiting ones, the number of pods
+        # does not drop below the number of jobs in progress.
+        protocol: http
+        host: http://rabbitmq.transcoder.svc:15672/
+        queueName: transcode.requests
+        mode: QueueLength
+        # One job per pod: a transcode-worker takes one job at a time (prefetch 1). So there are as
+        # many pods as jobs, up to maxReplicaCount.
+        value: "1"
+      authenticationRef:
+        name: rabbitmq

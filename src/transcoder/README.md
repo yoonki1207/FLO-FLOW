@@ -133,25 +133,39 @@ api, worker, transcode-worker → S3 (media 버킷: originals/, hls/)
 - 로컬의 MinIO 대신 S3를 쓴다. S3는 RabbitMQ로 버킷 알림을 보내지 못해서 SQS로 보내고, api의 `IngestBucketEventSqsListener`가 받는다.
 - 앱은 S3·SQS 접근에 고정 키를 쓰지 않는다. 앱마다 IAM 역할이 있고 EKS Pod Identity가 파드에 임시 자격 증명을 준다(`deploy/terraform/iam.tf`).
 - ALB와 클러스터 API는 `up.sh`를 실행한 컴퓨터의 IP에서만 접근할 수 있다. api에 로그인이 없어서다.
+- transcode-worker 개수는 KEDA가 정한다(`deploy/k8s/autoscaling.yaml`). RabbitMQ의 `transcode.requests` 큐에 있는 작업(기다리는 것과 변환 중인 것) 하나에 1개씩, 최소 1개에서 최대 8개까지 띄운다. transcode-worker 하나가 CPU 코어 하나를 예약하므로 Karpenter가 그만큼 노드를 더 띄우고, 큐가 빈 뒤 약 5분이 지나면 1개로 줄이고 빈 노드를 내린다. `kubectl scale`로 바꾼 개수는 KEDA가 곧 되돌린다. 개수를 고정하려면 `minReplicaCount`와 `maxReplicaCount`를 같은 값으로 둔다.
 
-필요: AWS CLI(`aws login`으로 로그인), Terraform 1.15 이상, Docker, kubectl, envsubst
+AWS CLI(`aws login`으로 로그인), Terraform 1.15 이상, Docker, kubectl, envsubst, curl, jq가 필요하다.
+
+**기존 배포를 갱신할 때** Terraform이 S3 버킷을 관리하던 배포라면 `up.sh`와 `down.sh`가 변경 전에 멈춘다. 원래 배포한 폴더에서 `deploy/up.sh --migrate-buckets`를 한 번 실행한다. 배포 이름과 리전을 바꿨다면 기존과 같은 `-var` 또는 `-var-file` 옵션을 뒤에 붙인다. Terraform 계획에서 두 버킷이 삭제 없이 관리 대상에서 빠지는지 확인한다. 이 명령은 기존 버킷 이름과 파일을 유지하고 앱도 다시 배포한다.
 
 ```sh
 deploy/up.sh                      # 자원 만들기·이미지 빌드와 push·배포. 끝에 접속 주소를 출력한다
 KUBECONFIG=deploy/kubeconfig kubectl -n transcoder get pods
 API=http://<ALB 주소> samples/ingest/deliver.sh
 STORAGE=aws API=http://<ALB 주소> samples/ingest/drop.sh
-deploy/down.sh                    # 전부 지운다
+deploy/down.sh                    # S3 버킷 두 개와 DB 스냅샷만 남기고 전부 지운다
 ```
 
 - 자원이 있는 동안 시간당 요금이 나온다(EKS 클러스터, 노드, RDS, NAT 게이트웨이, ALB). 다 쓰면 `deploy/down.sh`로 지운다.
+- 새 배포에서는 `up.sh`가 S3 버킷 두 개(`transcoder-media-<계정 번호>`, `transcoder-ingest-<계정 번호>`)를 없을 때만 만든다. 이전한 버킷은 이름 끝의 임의 문자열을 유지한다. `down.sh`를 실행한 뒤에도 파일 저장 요금이 계속 나온다.
+- `down.sh`는 앱을 멈춘 뒤 RDS 스냅샷에 `ManagedBy=flo-flow-deploy`와 버킷 이름의 끝부분(`BucketSuffix`)을 기록한다. 새 스냅샷을 확인한 뒤 같은 DB와 버킷에 대해 이 스크립트가 만든 예전 스냅샷만 정리한다. 다음 `up.sh`는 가장 최근 백업에서 DB를 복원하고 같은 버킷을 연결한다. RabbitMQ 메시지는 사라지므로 업로드와 변환이 모두 끝난 뒤에 `down.sh`를 실행한다.
+- 원본 버킷에 파일이 있는데 자동 복원할 백업이 없으면 빈 DB로 시작하지 않고 멈춘다. 이전 버전에서 만든 태그 없는 백업은 해당 버킷과 짝이 맞는지 확인한 뒤 `deploy/up.sh -var=db_snapshot=<스냅샷 ID>`로 직접 지정한다. 수동 백업은 자동 정리 대상에서 제외된다.
+- 파드 수가 줄어들 때 transcode-worker는 새 요청을 받지 않고 현재 작업을 최대 15분간 기다린다. Spring의 종료 단계 제한은 16분, Kubernetes의 종료 유예 시간은 17분이다. 제한을 넘기거나 강제로 종료되면 다른 워커가 작업을 다시 처리할 수 있다.
+- 노드에서 S3로 가는 요청은 NAT 게이트웨이가 아니라 S3 게이트웨이 엔드포인트(무료)로 간다(`deploy/terraform/network.tf`). NAT 게이트웨이는 지나가는 데이터 GB당 요금을 받는다.
 - `deploy/down.sh`는 무엇을 지울지 보여 주고, 아무것도 지우기 전에 한 번 묻는다. `-auto-approve`를 주면 묻지 않는다.
 - 비밀번호(RDS, RabbitMQ)는 Terraform이 만들어 클러스터의 Secret에 바로 넣는다. `deploy/terraform/terraform.tfstate`에도 들어 있으므로 이 파일은 git에 넣지 않는다.
 - 그래서 Terraform이 만든 자원의 기록(`terraform.tfstate`)은 `up.sh`를 실행한 폴더에만 있다. `down.sh`는 그 폴더에서 실행하고, 그 폴더(worktree)를 지우기 전에 실행한다. 기록이 없으면 `down.sh`는 아무것도 지우지 않고 멈추고, 자원은 AWS 콘솔에서 손으로 지워야 한다.
 - IP가 바뀌면 `deploy/up.sh`를 다시 실행한다. 바뀐 IP로 허용 목록을 고친다.
 - 유통사 계정은 IAM 사용자다: `scripts/add-distributor-account-aws.sh <유통사 id>`. 접근 키와 비밀 키가 한 줄로 한 번 출력된다. `deploy/down.sh`가 지운다.
 
+### AWS 부하 테스트
+
+버킷 알림 설정이 반영되도록 배포 후 몇 분 기다린 다음 `API=http://<ALB 주소> GB=1 samples/ingest/load-test.sh`를 실행한다. FFmpeg와 `uuidgen`이 필요하다. `GB`는 1, 10, 100, 1000 중에서 선택한다. 실행마다 고유한 ID를 사용하므로 동시에 실행해도 배치를 구분할 수 있다. 요청한 곡이 모두 변환됐을 때만 처리량을 출력한다. 일부라도 실패하면 성공한 곡 수를 출력하고 종료 코드 1을 반환한다.
+
 ## 테스트
+
+`deploy/test-persistence.sh`와 `samples/ingest/test-load-test.sh`는 AWS와 API 응답을 모의해 로컬에서 배포 및 부하 테스트 스크립트를 검증한다.
 
 ```sh
 ./gradlew build

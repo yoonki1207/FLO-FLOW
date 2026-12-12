@@ -1,6 +1,7 @@
-# The AWS side of the transcoder: network, EKS cluster, database, buckets, queue, image registry,
-# and the AWS permissions of each app. deploy/up.sh runs it and deploy/down.sh deletes it all; see
-# "AWS(EKS)에 올리기" in src/transcoder/README.md.
+# The AWS side of the transcoder: network, EKS cluster, database, queue, image registry, and the
+# AWS permissions of each app. deploy/up.sh runs it and deploy/down.sh deletes it all. The two S3
+# buckets are not part of it (storage.tf says why); see "AWS(EKS)에 올리기" in
+# src/transcoder/README.md.
 
 terraform {
   required_version = ">= 1.15"

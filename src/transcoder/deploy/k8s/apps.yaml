@@ -157,7 +157,8 @@ metadata:
   name: transcode-worker
   namespace: transcoder
 spec:
-  replicas: 1
+  # No replicas here: KEDA sets how many run, from the queue (autoscaling.yaml). A number here would
+  # reset it on every deploy/up.sh.
   selector:
     matchLabels:
       app: transcode-worker
@@ -165,8 +166,16 @@ spec:
     metadata:
       labels:
         app: transcode-worker
+      annotations:
+        # Karpenter must not move this pod to repack nodes: that stops the transcode in progress,
+        # and RabbitMQ hands the job to another pod, which starts it over. The node is still
+        # removed once KEDA has taken the pod away and nothing else is on it.
+        karpenter.sh/do-not-disrupt: "true"
     spec:
       serviceAccountName: transcode-worker
+      # A scale-down can pick a busy worker. Give Spring its 16-minute shutdown phase plus
+      # a minute to close the remaining resources. An idle worker can exit immediately.
+      terminationGracePeriodSeconds: 1020
       # Kubernetes would otherwise give the pod a variable per Service, such as
       # RABBITMQ_PORT=tcp://10.x.x.x:5672 for the Service "rabbitmq". That one is also the
       # name application.yaml reads the port from, and the app fails to start.
@@ -200,8 +209,10 @@ spec:
             httpGet: { path: /actuator/health/readiness, port: 8082 }
           resources:
             requests:
-              # ffmpeg is the heavy part. It may use more CPU than this when the node has it free.
-              cpu: 500m
+              # ffmpeg uses one core for the whole transcode (measured on c7g: about 12 CPU seconds
+              # per 4-minute track, done in 11.3 seconds). Asking for less would let two
+              # transcode-workers share one core, and Karpenter would start no node for the second.
+              cpu: "1"
               memory: 1Gi
               # The original and its HLS files sit on the pod's disk until they are uploaded.
               ephemeral-storage: 1Gi

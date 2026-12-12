@@ -41,9 +41,22 @@ resource "aws_db_instance" "db" {
   vpc_security_group_ids = [aws_security_group.db.id]
   publicly_accessible    = false
 
-  # A test database: no backups, and deleting it does not wait for a final snapshot.
+  # Made from the snapshot deploy/down.sh took, when there is one. The S3 buckets outlive the
+  # deployment (storage.tf), and the rows that point at their files must come back with them: the
+  # api knows a distributor's folder only by its row, and deletes stored originals no row points to.
+  # A snapshot keeps its own database name and user. AWS sets the password above after making it.
+  snapshot_identifier = var.db_snapshot == "" ? null : var.db_snapshot
+
+  # A test database: no daily backups. deploy/down.sh takes the one snapshot itself, so Terraform
+  # does not take a final one.
   backup_retention_period = 0
   skip_final_snapshot     = true
   deletion_protection     = false
   apply_immediately       = true
+
+  lifecycle {
+    # A newer snapshot passed to an existing database would make Terraform replace the database
+    # and lose the rows written since.
+    ignore_changes = [snapshot_identifier]
+  }
 }

@@ -55,11 +55,11 @@ resource "kubernetes_config_map_v1" "aws" {
     RABBITMQ_HOST = "rabbitmq"
     S3_ENDPOINT   = "https://s3.${var.region}.amazonaws.com"
     S3_REGION     = var.region
-    S3_BUCKET     = aws_s3_bucket.media.bucket
+    S3_BUCKET     = local.media_bucket
     # Empty on purpose: without a key the apps use the credentials EKS Pod Identity hands them.
     S3_ACCESS_KEY            = ""
     S3_SECRET_KEY            = ""
-    S3_INGEST_BUCKET         = aws_s3_bucket.ingest.bucket
+    S3_INGEST_BUCKET         = local.ingest_bucket
     INGEST_EVENTS_TARGET_ARN = aws_sqs_queue.ingest_events.arn
     INGEST_EVENTS_QUEUE_URL  = aws_sqs_queue.ingest_events.id
   }
