@@ -10,6 +10,8 @@ import static org.hamcrest.Matchers.contains;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -18,6 +20,7 @@ import io.github.yoonki1207.floflow.api.config.IngestProperties;
 import io.github.yoonki1207.floflow.api.config.S3Properties;
 import io.github.yoonki1207.floflow.api.domain.AudioFormat;
 import io.github.yoonki1207.floflow.api.domain.CreditRole;
+import io.github.yoonki1207.floflow.api.domain.Distributor;
 import io.github.yoonki1207.floflow.api.domain.IngestBatch;
 import io.github.yoonki1207.floflow.api.domain.IngestBatchRelease;
 import io.github.yoonki1207.floflow.api.domain.OutboxMessage;
@@ -267,6 +270,91 @@ class ApiApplicationTests {
         // The list reads the jobs of all uploads in one query, and shows the same.
         mockMvc.perform(get("/api/v1/uploads"))
                 .andExpect(jsonPath("$[?(@.id == '%s')].transcode.status", id).value(contains("SUCCEEDED")));
+    }
+
+    @Test
+    void servesTheMasterPlaylistOfATranscodedUpload() throws Exception {
+        Upload upload = storedUpload(Instant.now(), Upload::markReady);
+        String prefix = finishTranscode(upload.getId());
+        String master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=140800\n128k/index.m3u8\n";
+        putHlsFile(prefix + "master.m3u8", "application/vnd.apple.mpegurl", RequestBody.fromString(master));
+
+        mockMvc.perform(get("/api/v1/uploads/{id}/playback/master.m3u8", upload.getId()))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(content().contentType("application/vnd.apple.mpegurl"))
+                .andExpect(content().string(master));
+    }
+
+    @Test
+    void servesThePlaylistInitFileAndAudioSegmentsAtTheirRelativeUrls() throws Exception {
+        UUID id = storedUpload(Instant.now(), Upload::markReady).getId();
+        String prefix = finishTranscode(id) + "128k/";
+        String url = "/api/v1/uploads/" + id + "/playback/128k/";
+        String playlist = "#EXTM3U\n#EXT-X-MAP:URI=\"init_1.mp4\"\n#EXTINF:6,\nsegment_000.m4s\n#EXT-X-ENDLIST\n";
+        byte[] init = {0, 1, 2};
+        byte[] segment = {3, 4, 5, 6};
+        putHlsFile(prefix + "index.m3u8", "application/vnd.apple.mpegurl", RequestBody.fromString(playlist));
+        putHlsFile(prefix + "init_1.mp4", "audio/mp4", RequestBody.fromBytes(init));
+        putHlsFile(prefix + "segment_000.m4s", "audio/mp4", RequestBody.fromBytes(segment));
+
+        mockMvc.perform(get(url + "index.m3u8"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType("application/vnd.apple.mpegurl"))
+                .andExpect(content().string(playlist));
+        mockMvc.perform(get(url + "init_1.mp4"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType("audio/mp4"))
+                .andExpect(content().bytes(init));
+        mockMvc.perform(get(url + "segment_000.m4s"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType("audio/mp4"))
+                .andExpect(content().bytes(segment));
+        mockMvc.perform(get(url + "segment_000.m4s").header("Range", "bytes=1-2"))
+                .andExpect(status().isPartialContent())
+                .andExpect(header().string("Content-Range", "bytes 1-2/4"))
+                .andExpect(content().bytes(new byte[] {4, 5}));
+
+        mockMvc.perform(get(url + "segment_001.m4s")).andExpect(status().isNotFound());
+        // Even an existing object under the same prefix cannot be requested by an arbitrary name.
+        putObject(prefix + "original.wav");
+        mockMvc.perform(get(url + "original.wav")).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void playbackRequiresAnUploadWhoseNewestJobSucceeded() throws Exception {
+        String url = "/api/v1/uploads/{id}/playback/master.m3u8";
+        mockMvc.perform(get(url, UUID.randomUUID())).andExpect(status().isNotFound());
+        mockMvc.perform(get(url, upload("pending.wav"))).andExpect(status().isConflict());
+
+        UUID id = storedUpload(Instant.now(), Upload::markReady).getId();
+        finishTranscode(id);
+        TranscodeJob newer = new TranscodeJob(UUID.randomUUID(), id, Instant.now());
+        transcodeJobRepository.save(newer);
+        mockMvc.perform(get(url, id)).andExpect(status().isConflict());
+        transcodeJobService.markFailed(newer.getId());
+        mockMvc.perform(get(url, id)).andExpect(status().isConflict());
+    }
+
+    @Test
+    void checksTheDistributorsContractEvenForADirectSegmentRequest() throws Exception {
+        String distributorId = registerDistributor();
+        String body = deliver(distributorId, "A-1001").andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        String id = JsonPath.read(body, "$.tracks[0].upload.id");
+        TranscodeRequest request = passAndAwaitTranscodeRequest(id);
+        String segment = "64k/segment_000.m4s";
+        putHlsFile(request.outputPrefix() + segment, "audio/mp4", RequestBody.fromBytes(new byte[] {1, 2}));
+        transcodeJobService.applyResult(new TranscodeResult(request.jobId(), request.outputPrefix() + "master.m3u8"));
+        String url = "/api/v1/uploads/" + id + "/playback/";
+        mockMvc.perform(get(url + segment)).andExpect(status().isOk());
+
+        // End the contract between two requests, without waiting for a timer.
+        Distributor distributor = distributorRepository.findById(UUID.fromString(distributorId)).orElseThrow();
+        distributorRepository.save(new Distributor(distributor.getId(), distributor.getName(),
+                distributor.getContractStartsAt(), Instant.now(), distributor.getCreatedAt()));
+        mockMvc.perform(get(url + "master.m3u8")).andExpect(status().isForbidden());
+        mockMvc.perform(get(url + segment)).andExpect(status().isForbidden());
     }
 
     @Test
@@ -909,6 +997,18 @@ class ApiApplicationTests {
         setStatus.accept(upload);
         putObject(originalKey(upload));
         return uploadRepository.save(upload);
+    }
+
+    private String finishTranscode(UUID uploadId) {
+        TranscodeJob job = new TranscodeJob(UUID.randomUUID(), uploadId, Instant.now());
+        String prefix = "hls/" + uploadId + "/" + job.getId() + "/";
+        job.succeed(prefix + "master.m3u8");
+        transcodeJobRepository.save(job);
+        return prefix;
+    }
+
+    private void putHlsFile(String key, String contentType, RequestBody body) {
+        s3Client.putObject(request -> request.bucket(s3Properties.bucket()).key(key).contentType(contentType), body);
     }
 
     private void putObject(String key) {

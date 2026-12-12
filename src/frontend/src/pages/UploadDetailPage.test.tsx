@@ -35,7 +35,21 @@ test('shows the check in progress and keeps asking', async () => {
 
   expect(await screen.findByText('PENDING')).toBeTruthy()
   expect(screen.getByText('2초마다 자동으로 확인합니다')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '재생' })).toBeNull()
   expect(fetchUpload).toHaveBeenCalledWith(pending.id)
+})
+
+test('offers playback once the latest transcode has succeeded', async () => {
+  vi.mocked(fetchUpload).mockResolvedValue({
+    ...pending,
+    status: 'READY',
+    transcode: { id: 'job', status: 'SUCCEEDED', masterPlaylistKey: 'hls/upload/job/master.m3u8' },
+  })
+  renderPage()
+
+  expect(await screen.findByRole('button', { name: '재생' })).toBeTruthy()
+  expect(screen.getByRole('slider', { name: '재생 위치' })).toBeTruthy()
+  expect(screen.queryByText('2초마다 자동으로 확인합니다')).toBeNull()
 })
 
 test('shows why the worker rejected the file and stops asking', async () => {

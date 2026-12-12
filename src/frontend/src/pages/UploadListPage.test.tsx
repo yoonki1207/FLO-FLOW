@@ -32,6 +32,7 @@ test('shows each upload the api returns', async () => {
   )
 
   expect(await screen.findByText('pretty lies.wav')).toBeTruthy()
+  expect(screen.getByRole('link', { name: /재생 화면 열기/ }).getAttribute('href')).toBe(`/uploads/${uploads[0].id}`)
   expect(screen.getByText('READY')).toBeTruthy()
   expect(screen.getByText('SUCCEEDED')).toBeTruthy()
 })

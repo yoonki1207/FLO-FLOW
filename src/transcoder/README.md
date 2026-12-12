@@ -1,6 +1,6 @@
 # transcoder
 
-오디오 파일을 받아 큐를 거쳐 FFmpeg로 변환하고 S3에 저장하는 파이프라인. 업로드, 검증, HLS 변환과 저장, 변환 결과 기록과 조회, 유통사의 앨범 전달 수신(HTTP 요청, 그리고 유통사가 S3에 직접 올린 배치)까지 구현했다.
+오디오 파일을 받아 큐를 거쳐 FFmpeg로 변환하고 S3에 저장하는 파이프라인. 개별 파일 업로드와 유통사의 앨범 전달(HTTP 요청 또는 S3 배치)을 지원한다. 변환을 마친 음원은 API를 통해 HLS로 재생할 수 있다.
 
 Java 21, Spring Boot 4.2, RabbitMQ 4, MySQL 8.4, MinIO(S3), FFmpeg, Prometheus, Grafana. AWS 배포: EKS Auto Mode, RDS, S3, SQS, ECR, Terraform
 
@@ -13,6 +13,8 @@ client → api → S3        원본 저장
 api ← RabbitMQ ← worker  검증 결과
 api → RabbitMQ  변환 요청 (통과한 업로드) → transcode-worker (S3에서 읽어 HLS로 변환해 S3에 저장)
 api ← RabbitMQ ← transcode-worker  변환 결과 (실패는 DLQ로)
+player → api → MySQL               최신 변환 상태와 재생 가능 기간 확인
+player ← api ← S3                  HLS 재생목록과 음원 조각
 
 유통사 → S3 (ingest 버킷)           배치를 직접 올린다. 음원은 api를 거치지 않는다
 api ← RabbitMQ ← S3                 배치의 신호 파일이 올라왔다는 버킷 알림
@@ -33,6 +35,7 @@ api → S3                            음원을 originals/로 복사(S3 안에�
 - [x] 정리 작업 (거부된 원본, 주인 없는 원본, 보낸 outbox 행)
 - [x] AAC 변환 (64/128/256kbps)과 HLS 세그먼트, S3 저장 (transcode-worker)
 - [x] 변환 결과 기록과 조회 (api)
+- [x] HLS 재생 API (재생목록, 초기화 파일, 음원 조각)
 - [x] 유통사의 앨범 전달 수신 (앨범 정보 JSON + 곡별 음원을 요청 하나로)과 곡별 재생 가능 여부 조회
 - [x] 유통사가 S3에 올린 배치 수신 (버킷 알림, S3 안에서 복사, 결과 파일, 유통사별 계정, 30일 뒤 자동 삭제)
 - [x] 지표 수집과 대시보드 (Prometheus, Grafana)
@@ -63,6 +66,26 @@ curl localhost:8080/api/v1/uploads/<id>
 상태: `PENDING` → `READY`(통과) / `REJECTED`(파일 문제) / `FAILED`(시스템 문제)
 
 변환 상태(`transcode.status`, `READY`가 된 업로드부터): `QUEUED` → `SUCCEEDED`(`transcode.masterPlaylistKey`에 master 플레이리스트 위치) / `FAILED`. `FAILED`도 나중에 `SUCCEEDED`로 바뀔 수 있다. 같은 요청이 두 번 전달되어 한 번은 포기하고 다른 한 번은 파일을 모두 저장한 경우다.
+
+**HLS 재생**
+
+플레이어에 `GET /api/v1/uploads/{id}/playback/master.m3u8`의 URL을 넘긴다. 개별 업로드는 업로드 응답의 `id`를, 앨범 수록곡은 앨범 조회 응답의 `tracks[].upload.id`를 쓴다.
+
+```sh
+base="http://localhost:8080/api/v1/uploads/<업로드 ID>/playback"
+curl -f "$base/master.m3u8"
+ffmpeg -v error -xerror -i "$base/master.m3u8" -map 0:a:0 -f null -
+```
+
+플레이어는 재생목록의 상대 경로를 따라 음질별 재생목록(예를 들어 `128k/index.m3u8`), 초기화 파일(`128k/init_1.mp4`), 음원 조각(`128k/segment_000.m4s`)을 요청한다. API가 비공개 버킷에서 파일을 읽어 전달한다. 각 요청에서 최신 변환 상태를 확인하고, 앨범 수록곡은 `tracks[].playable`과 같은 공개 기간 및 유통사 계약 조건을 적용한다.
+
+| HTTP 상태 | 의미 |
+|---|---|
+| 200 / 206 | 파일 전체 또는 `Range`로 요청한 바이트 구간 |
+| 403 | 앨범 공개 기간 또는 유통사 계약 기간 밖 |
+| 404 | 업로드 또는 HLS 파일이 없음 |
+| 409 | 최신 변환 작업이 없거나 아직 성공하지 않음 |
+| 502 | 저장소에서 파일을 읽는 중 오류 발생 |
 
 앨범 전달 (유통사가 앨범 1장을 요청 하나로 보낸다):
 
