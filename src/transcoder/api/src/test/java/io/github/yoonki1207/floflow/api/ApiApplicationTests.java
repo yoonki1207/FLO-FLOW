@@ -257,6 +257,7 @@ class ApiApplicationTests {
         TranscodeRequest request = passAndAwaitTranscodeRequest(id);
         mockMvc.perform(get("/api/v1/uploads/" + id))
                 .andExpect(jsonPath("$.transcode.id").value(request.jobId().toString()))
+                .andExpect(jsonPath("$.playable").value(false))
                 .andExpect(jsonPath("$.transcode.status").value("QUEUED"));
 
         // Plays the transcode-worker reporting that every file is stored.
@@ -267,6 +268,7 @@ class ApiApplicationTests {
                 mockMvc.perform(get("/api/v1/uploads/" + id))
                         .andExpect(jsonPath("$.transcode.status").value("SUCCEEDED"))
                         .andExpect(jsonPath("$.transcode.masterPlaylistKey").value(masterPlaylistKey)));
+        assertUploadPlayable(id, true);
         // The list reads the jobs of all uploads in one query, and shows the same.
         mockMvc.perform(get("/api/v1/uploads"))
                 .andExpect(jsonPath("$[?(@.id == '%s')].transcode.status", id).value(contains("SUCCEEDED")));
@@ -332,8 +334,10 @@ class ApiApplicationTests {
         TranscodeJob newer = new TranscodeJob(UUID.randomUUID(), id, Instant.now());
         transcodeJobRepository.save(newer);
         mockMvc.perform(get(url, id)).andExpect(status().isConflict());
+        assertUploadPlayable(id.toString(), false);
         transcodeJobService.markFailed(newer.getId());
         mockMvc.perform(get(url, id)).andExpect(status().isConflict());
+        assertUploadPlayable(id.toString(), false);
     }
 
     @Test
@@ -348,6 +352,7 @@ class ApiApplicationTests {
         transcodeJobService.applyResult(new TranscodeResult(request.jobId(), request.outputPrefix() + "master.m3u8"));
         String url = "/api/v1/uploads/" + id + "/playback/";
         mockMvc.perform(get(url + segment)).andExpect(status().isOk());
+        assertUploadPlayable(id, true);
 
         // End the contract between two requests, without waiting for a timer.
         Distributor distributor = distributorRepository.findById(UUID.fromString(distributorId)).orElseThrow();
@@ -355,6 +360,14 @@ class ApiApplicationTests {
                 distributor.getContractStartsAt(), Instant.now(), distributor.getCreatedAt()));
         mockMvc.perform(get(url + "master.m3u8")).andExpect(status().isForbidden());
         mockMvc.perform(get(url + segment)).andExpect(status().isForbidden());
+        assertUploadPlayable(id, false);
+    }
+
+    private void assertUploadPlayable(String id, boolean playable) throws Exception {
+        mockMvc.perform(get("/api/v1/uploads/" + id))
+                .andExpect(jsonPath("$.playable").value(playable));
+        mockMvc.perform(get("/api/v1/uploads"))
+                .andExpect(jsonPath("$[?(@.id == '%s')].playable", id).value(contains(playable)));
     }
 
     @Test
@@ -695,6 +708,7 @@ class ApiApplicationTests {
                 mockMvc.perform(get("/api/v1/releases/" + releaseId))
                         .andExpect(jsonPath("$.tracks[0].upload.status").value("READY"))
                         .andExpect(jsonPath("$.tracks[0].upload.transcode.status").value("SUCCEEDED"))
+                        .andExpect(jsonPath("$.tracks[0].upload.playable").value(true))
                         .andExpect(jsonPath("$.tracks[0].playable").value(true))
                         .andExpect(jsonPath("$.tracks[1].upload.status").value("PENDING"))
                         .andExpect(jsonPath("$.tracks[1].playable").value(false)));

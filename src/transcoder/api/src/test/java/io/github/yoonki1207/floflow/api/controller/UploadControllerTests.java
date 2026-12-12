@@ -85,7 +85,7 @@ class UploadControllerTests {
     void returnsOneUploadWithItsStatus() throws Exception {
         UUID id = UUID.randomUUID();
         when(uploadService.get(id)).thenReturn(
-                new UploadResponse(id, "bad.wav", 10, UploadStatus.REJECTED, "Not PCM.", CREATED_AT, null));
+                new UploadResponse(id, "bad.wav", 10, UploadStatus.REJECTED, "Not PCM.", CREATED_AT, null, false));
 
         mockMvc.perform(get("/api/v1/uploads/" + id))
                 .andExpect(status().isOk())
@@ -100,7 +100,7 @@ class UploadControllerTests {
         UUID jobId = UUID.randomUUID();
         String masterPlaylistKey = "hls/" + id + "/" + jobId + "/master.m3u8";
         when(uploadService.get(id)).thenReturn(new UploadResponse(id, "good.wav", 10, UploadStatus.READY, null, CREATED_AT,
-                new TranscodeJobResponse(jobId, TranscodeJobStatus.SUCCEEDED, masterPlaylistKey)));
+                new TranscodeJobResponse(jobId, TranscodeJobStatus.SUCCEEDED, masterPlaylistKey), true));
 
         mockMvc.perform(get("/api/v1/uploads/" + id))
                 .andExpect(status().isOk())
@@ -122,7 +122,7 @@ class UploadControllerTests {
     }
 
     private static UploadResponse pending(UUID id, String filename, long size) {
-        return new UploadResponse(id, filename, size, UploadStatus.PENDING, null, CREATED_AT, null);
+        return new UploadResponse(id, filename, size, UploadStatus.PENDING, null, CREATED_AT, null, false);
     }
 
     private static MockMultipartFile file(String filename) {

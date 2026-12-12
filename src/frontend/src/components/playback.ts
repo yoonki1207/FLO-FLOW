@@ -1,9 +1,11 @@
 import type Hls from 'hls.js'
 
+export const outsidePlaybackPeriod = '앨범 공개 기간이나 유통사 계약 기간이 아니어서 재생할 수 없습니다.'
+
 function playbackError(status?: number) {
   switch (status) {
     case 403:
-      return '앨범 공개 기간이나 유통사 계약 기간이 아니어서 재생할 수 없습니다.'
+      return outsidePlaybackPeriod
     case 404:
       return '재생할 음원 파일을 찾을 수 없습니다.'
     case 409:

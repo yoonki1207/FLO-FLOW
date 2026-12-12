@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router'
 import { fetchUpload, type Upload } from '../api/uploads.ts'
 import AudioPlayer from '../components/AudioPlayer.tsx'
 import { button, primaryButton } from '../components/button.ts'
+import { outsidePlaybackPeriod } from '../components/playback.ts'
 import { formatBytes } from '../format.ts'
 
 type StepState = 'done' | 'active' | 'failed' | 'waiting'
@@ -107,25 +108,28 @@ export default function UploadDetailPage() {
   const completed = transcode?.status === 'SUCCEEDED'
   return (
     <div className={completed ? '' : 'max-w-xl'}>
-      {completed ? (
-        <>
-          <div className="mb-5 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-500">
-            <Link to="/" className="flex items-center gap-1.5 font-medium text-slate-600 hover:text-indigo-600">
-              <svg aria-hidden="true" viewBox="0 0 20 20" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.8">
-                <path d="M17 10H3m6-6-6 6 6 6" />
-              </svg>
-              목록으로
-            </Link>
-            <time className="text-xs" dateTime={upload.createdAt}>
-              {new Date(upload.createdAt).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' })} 업로드
-            </time>
-          </div>
-          <AudioPlayer key={transcode.id} uploadId={upload.id} filename={upload.filename} />
-          <h2 className="mt-8 mb-3 text-lg font-bold">처리 내역</h2>
-        </>
+      {completed && (
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-500">
+          <Link to="/" className="flex items-center gap-1.5 font-medium text-slate-600 hover:text-indigo-600">
+            <svg aria-hidden="true" viewBox="0 0 20 20" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.8">
+              <path d="M17 10H3m6-6-6 6 6 6" />
+            </svg>
+            목록으로
+          </Link>
+          <time className="text-xs" dateTime={upload.createdAt}>
+            {new Date(upload.createdAt).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' })} 업로드
+          </time>
+        </div>
+      )}
+      {completed && upload.playable ? (
+        <AudioPlayer key={transcode.id} uploadId={upload.id} filename={upload.filename} />
       ) : (
         <h1 className="mb-4 text-2xl font-bold wrap-anywhere">{upload.filename}</h1>
       )}
+      {completed && !upload.playable && (
+        <p className="rounded-lg bg-amber-50 px-3 py-2.5 text-sm text-amber-900">{outsidePlaybackPeriod}</p>
+      )}
+      {completed && <h2 className="mt-8 mb-3 text-lg font-bold">처리 내역</h2>}
 
       <ol className={completed ? 'grid gap-3 border-t border-slate-200 pt-3 sm:grid-cols-[1fr_1.3fr_1.7fr]' : ''}>
         {steps.map((step, index) => (

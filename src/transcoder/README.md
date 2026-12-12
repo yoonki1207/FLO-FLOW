@@ -69,6 +69,8 @@ curl localhost:8080/api/v1/uploads/<id>
 
 **HLS 재생**
 
+업로드 목록과 상세 조회 응답의 `playable`은 조회 시점에 재생할 수 있는지를 나타낸다. 개별 업로드는 최신 변환 작업이 성공하면 재생할 수 있다. 앨범 수록곡은 앨범 공개 기간과 유통사 계약 기간에도 포함되어야 한다.
+
 플레이어에 `GET /api/v1/uploads/{id}/playback/master.m3u8`의 URL을 넘긴다. 개별 업로드는 업로드 응답의 `id`를, 앨범 수록곡은 앨범 조회 응답의 `tracks[].upload.id`를 쓴다.
 
 ```sh

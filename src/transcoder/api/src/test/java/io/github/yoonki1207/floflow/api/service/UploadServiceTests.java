@@ -20,6 +20,7 @@ import io.github.yoonki1207.floflow.api.domain.UploadStatus;
 import io.github.yoonki1207.floflow.api.dto.TranscodeJobResponse;
 import io.github.yoonki1207.floflow.api.dto.UploadResponse;
 import io.github.yoonki1207.floflow.api.repository.UploadRepository;
+import io.github.yoonki1207.floflow.api.repository.UploadRepository.Details;
 import io.github.yoonki1207.floflow.common.UploadQueues;
 import io.github.yoonki1207.floflow.common.UploadValidationRequest;
 import io.github.yoonki1207.floflow.common.UploadValidationResult;
@@ -199,7 +200,8 @@ class UploadServiceTests {
     void listsUploadsInTheOrderTheRepositoryGivesThem() {
         Upload newer = upload("b.flac", AudioFormat.FLAC);
         Upload older = upload("a.wav", AudioFormat.WAV);
-        when(uploadRepository.findAllByOrderByCreatedAtDesc()).thenReturn(List.of(newer, older));
+        when(uploadRepository.findAllDetailsNewestFirst()).thenReturn(List.of(
+                new Details(newer, null, null), new Details(older, null, null)));
 
         List<UploadResponse> uploads = service.list();
 
@@ -213,7 +215,8 @@ class UploadServiceTests {
         Upload waiting = upload("a.wav", AudioFormat.WAV);
         TranscodeJob job = new TranscodeJob(UUID.randomUUID(), transcoded.getId(), Instant.now());
         job.succeed("hls/u/j/master.m3u8");
-        when(uploadRepository.findAllByOrderByCreatedAtDesc()).thenReturn(List.of(transcoded, waiting));
+        when(uploadRepository.findAllDetailsNewestFirst()).thenReturn(List.of(
+                new Details(transcoded, null, null), new Details(waiting, null, null)));
         when(transcodeJobService.latestJobs(List.of(transcoded.getId(), waiting.getId())))
                 .thenReturn(Map.of(transcoded.getId(), job));
 
@@ -227,7 +230,7 @@ class UploadServiceTests {
     @Test
     void getsOneUpload() {
         Upload upload = upload("a.wav", AudioFormat.WAV);
-        when(uploadRepository.findById(upload.getId())).thenReturn(Optional.of(upload));
+        when(uploadRepository.findDetails(upload.getId())).thenReturn(Optional.of(new Details(upload, null, null)));
 
         UploadResponse response = service.get(upload.getId());
 
@@ -239,7 +242,7 @@ class UploadServiceTests {
     void getsOneUploadWithItsNewestTranscodeJob() {
         Upload upload = upload("a.wav", AudioFormat.WAV);
         TranscodeJob job = new TranscodeJob(UUID.randomUUID(), upload.getId(), Instant.now());
-        when(uploadRepository.findById(upload.getId())).thenReturn(Optional.of(upload));
+        when(uploadRepository.findDetails(upload.getId())).thenReturn(Optional.of(new Details(upload, null, null)));
         when(transcodeJobService.latestJob(upload.getId())).thenReturn(Optional.of(job));
 
         assertThat(service.get(upload.getId()).transcode())
@@ -249,7 +252,7 @@ class UploadServiceTests {
     @Test
     void answersNotFoundForAnUnknownId() {
         UUID unknown = UUID.randomUUID();
-        when(uploadRepository.findById(unknown)).thenReturn(Optional.empty());
+        when(uploadRepository.findDetails(unknown)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> service.get(unknown))
                 .isInstanceOfSatisfying(ResponseStatusException.class,

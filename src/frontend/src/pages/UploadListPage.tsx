@@ -33,7 +33,7 @@ export default function UploadListPage() {
             <tr key={upload.id} className="border-b border-slate-200 max-md:grid max-md:grid-cols-2 max-md:gap-y-2 max-md:py-3 max-md:text-xs">
               <td className="col-span-2 text-sm md:w-1/3 md:py-2 md:pr-3">
                 <Link to={`/uploads/${upload.id}`} className="inline-flex items-center gap-1.5 wrap-anywhere text-indigo-600 hover:underline">
-                  {upload.transcode?.status === 'SUCCEEDED' && (
+                  {upload.playable && (
                     <svg role="img" aria-label="재생 화면 열기" className="size-5 shrink-0" viewBox="0 0 20 20">
                       <circle cx="10" cy="10" r="10" fill="currentColor" />
                       <path d="M8 5.8v8.4l6-4.2z" fill="white" />

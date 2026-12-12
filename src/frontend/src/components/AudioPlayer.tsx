@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useRef, useState, type RefObject } from 'react'
 import { connectPlayback } from './playback.ts'
 import './player.css'
 
@@ -21,13 +21,15 @@ function SkipIcon({ forward = false }: { forward?: boolean }) {
 }
 
 type Props = { uploadId: string; filename: string }
+type Sound = { volume: number; muted: boolean }
 
 export default function AudioPlayer(props: Props) {
   const [attempt, setAttempt] = useState(0)
-  return <Player key={attempt} {...props} retry={() => setAttempt(attempt + 1)} />
+  const sound = useRef<Sound>({ volume: 1, muted: false })
+  return <Player key={attempt} {...props} sound={sound} retry={() => setAttempt(attempt + 1)} />
 }
 
-function Player({ uploadId, filename, retry }: Props & { retry: () => void }) {
+function Player({ uploadId, filename, sound, retry }: Props & { sound: RefObject<Sound>; retry: () => void }) {
   const audio = useRef<HTMLAudioElement | null>(null)
   const connection = useRef<ReturnType<typeof connectPlayback> | null>(null)
   const [error, setError] = useState('')
@@ -42,6 +44,9 @@ function Player({ uploadId, filename, retry }: Props & { retry: () => void }) {
 
   const attach = useCallback((element: HTMLAudioElement) => {
     audio.current = element
+    element.volume = sound.current.volume
+    element.muted = sound.current.muted
+    setVolume(element.muted ? 0 : element.volume)
     const stream = connectPlayback(element, uploadId, {
       onReady(levels) {
         setBitrates(levels)
@@ -52,11 +57,13 @@ function Player({ uploadId, filename, retry }: Props & { retry: () => void }) {
     })
     connection.current = stream
     return () => {
+      // Retry replaces the audio element. Save its actual volume even when muted.
+      sound.current = { volume: element.volume, muted: element.muted }
       audio.current = null
       connection.current = null
       stream.dispose()
     }
-  }, [uploadId])
+  }, [uploadId, sound])
 
   function togglePlayback() {
     const element = audio.current!
@@ -92,7 +99,7 @@ function Player({ uploadId, filename, retry }: Props & { retry: () => void }) {
   return (
     <section aria-label="오디오 플레이어" className="player grid items-center gap-7 rounded-2xl p-6 text-white sm:grid-cols-[35%_1fr] sm:gap-9 sm:p-9">
       <div className="record-sleeve" aria-hidden="true">
-        <div className={playing && !waiting ? 'record spinning' : 'record'} />
+        <div className={playing && !waiting && !error ? 'record spinning' : 'record'} />
         <img src="/sleeve.svg" alt="" />
       </div>
       <div className="min-w-0">

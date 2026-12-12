@@ -93,6 +93,36 @@ test('explains denied playback and creates a fresh player on retry', async () =>
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
+test.each([true, false])('restores the volume on retry with muted=%s', async (muted) => {
+  const view = render(<AudioPlayer uploadId="track" filename="song.wav" />)
+  await waitFor(() => expect(hls.load).toHaveBeenCalledWith(url))
+  fireEvent.change(screen.getByLabelText('볼륨'), { target: { value: '0.1' } })
+  if (muted) fireEvent.click(screen.getByRole('button', { name: '음소거' }))
+  emit('error', { fatal: true, response: { code: 502 } })
+  fireEvent.click(screen.getByRole('button', { name: '다시 시도' }))
+  await waitFor(() => expect(hls.load).toHaveBeenCalledTimes(2))
+
+  const audio = view.container.querySelector('audio')!
+  expect(audio.volume).toBe(0.1)
+  expect(audio.muted).toBe(muted)
+  expect(screen.getByRole<HTMLInputElement>('slider', { name: '볼륨' }).valueAsNumber).toBe(muted ? 0 : 0.1)
+  if (muted) {
+    fireEvent.click(screen.getByRole('button', { name: '음소거 해제' }))
+    expect(audio.muted).toBe(false)
+    expect(audio.volume).toBe(0.1)
+  }
+})
+
+test('stops the record when playback fails before a pause event', async () => {
+  const view = render(<AudioPlayer uploadId="track" filename="song.wav" />)
+  await waitFor(() => expect(hls.load).toHaveBeenCalledWith(url))
+  emit('manifest', { levels: [{ url: ['64k/index.m3u8'] }] })
+  fireEvent.play(view.container.querySelector('audio')!)
+  expect(view.container.querySelector('.record.spinning')).toBeTruthy()
+  emit('error', { fatal: true, response: { code: 502 } })
+  expect(view.container.querySelector('.record.spinning')).toBeNull()
+})
+
 test('controls native HLS playback and unloads the media when leaving', async () => {
   hls.supported.mockReturnValueOnce(false)
   vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('probably')

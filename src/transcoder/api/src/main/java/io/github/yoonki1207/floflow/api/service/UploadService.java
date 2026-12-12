@@ -7,6 +7,7 @@ import io.github.yoonki1207.floflow.api.domain.Upload;
 import io.github.yoonki1207.floflow.api.domain.UploadStatus;
 import io.github.yoonki1207.floflow.api.dto.UploadResponse;
 import io.github.yoonki1207.floflow.api.repository.UploadRepository;
+import io.github.yoonki1207.floflow.api.repository.UploadRepository.Details;
 import io.github.yoonki1207.floflow.common.UploadQueues;
 import io.github.yoonki1207.floflow.common.UploadValidationRequest;
 import io.github.yoonki1207.floflow.common.UploadValidationResult;
@@ -83,7 +84,7 @@ public class UploadService {
         Upload upload = transaction.execute(status -> record(original));
 
         // A new upload has not been checked yet, so it has no transcode job.
-        return UploadResponse.from(upload, null);
+        return UploadResponse.from(upload, null, false);
     }
 
     /**
@@ -151,20 +152,26 @@ public class UploadService {
 
     /** All uploads, newest first, each with its newest transcode job. */
     public List<UploadResponse> list() {
-        List<Upload> uploads = uploadRepository.findAllByOrderByCreatedAtDesc();
+        List<Details> uploads = uploadRepository.findAllDetailsNewestFirst();
         // One query for the jobs of all uploads, instead of one per upload.
         Map<UUID, TranscodeJob> latestJobs = transcodeJobService.latestJobs(
-                uploads.stream().map(Upload::getId).toList());
+                uploads.stream().map(details -> details.upload().getId()).toList());
+        Instant now = Instant.now();
         return uploads.stream()
-                .map(upload -> UploadResponse.from(upload, latestJobs.get(upload.getId())))
+                .map(details -> response(details, latestJobs.get(details.upload().getId()), now))
                 .toList();
     }
 
     /** One upload, with its current status and its newest transcode job. */
     public UploadResponse get(UUID id) {
-        Upload upload = uploadRepository.findById(id)
+        Details details = uploadRepository.findDetails(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "No upload has the id " + id + "."));
-        return UploadResponse.from(upload, transcodeJobService.latestJob(id).orElse(null));
+        return response(details, transcodeJobService.latestJob(id).orElse(null), Instant.now());
+    }
+
+    private static UploadResponse response(Details details, TranscodeJob job, Instant now) {
+        boolean playable = ReleaseService.playable(details.release(), details.distributor(), job, now);
+        return UploadResponse.from(details.upload(), job, playable);
     }
 
     /**
