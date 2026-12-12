@@ -136,9 +136,12 @@ for album in $(seq 1 "$ALBUMS"); do
     "$WORK/release.json" >>"$WORK/keys"
 done
 # Each copy is made inside S3 from the one uploaded track. xargs runs several at once.
+# --copy-props none: by default the CLI also reads the source's tags to copy them, which the
+# distributor's account may not do (s3:GetObjectTagging). The track has no tags.
 export -f aws_as_distributor
 export ACCESS_KEY SECRET REGION BUCKET SOURCE
-xargs -P "$COPIES_AT_ONCE" -I{} bash -c 'aws_as_distributor s3 cp --only-show-errors "s3://$BUCKET/$SOURCE" "s3://$BUCKET/$1"' _ {} \
+xargs -P "$COPIES_AT_ONCE" -I{} bash -c \
+  'aws_as_distributor s3 cp --only-show-errors --copy-props none "s3://$BUCKET/$SOURCE" "s3://$BUCKET/$1"' _ {} \
   <"$WORK/keys"
 echo "Uploaded $ALBUMS release folders with $(wc -l <"$WORK/keys" | tr -d ' ') tracks"
 
