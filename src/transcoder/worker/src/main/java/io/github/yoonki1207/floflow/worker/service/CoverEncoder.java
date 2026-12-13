@@ -14,7 +14,7 @@ import javax.imageio.ImageReader;
 import javax.imageio.stream.FileImageInputStream;
 import org.springframework.stereotype.Component;
 
-/** Checks the image header before cwebp is allowed to decode the full image. */
+/** Validates the original, applies its EXIF orientation once and writes both WebPs. */
 @Component
 public class CoverEncoder {
 
@@ -55,37 +55,61 @@ public class CoverEncoder {
                     "The cover must be square and at most 4096 × 4096 pixels.");
         }
 
+        // FFmpeg can repair a missing JPEG or PNG end marker. Have cwebp decode the original
+        // first, keeping the discarded encode as small as possible.
+        int validation = run(new ProcessBuilder(cwebp, "-quiet", "-resize", "1", "1", original.toString())
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD));
+        if (validation == 1) {
+            return new CoverResult(request.coverId(), Status.REJECTED, width, height,
+                    "The cover image is damaged or unreadable.");
+        }
+        checkExit(cwebp, validation);
+
+        Path normalized = original.resolveSibling("normalized.png");
+        normalize(original, normalized, format, Math.min(width, CoverRequest.MEDIUM_SIZE));
         for (int size : SIZES) {
-            if (!resize(original, original.resolveSibling(size + ".webp"), Math.min(width, size))) {
-                return new CoverResult(request.coverId(), Status.REJECTED, width, height,
-                        "The cover image is damaged or unreadable.");
-            }
+            resize(normalized, original.resolveSibling(size + ".webp"), Math.min(width, size));
         }
         return new CoverResult(request.coverId(), Status.SUCCEEDED, width, height, null);
     }
 
-    private boolean resize(Path original, Path output, int side) throws IOException {
-        String pixels = Integer.toString(side);
-        // Open the output in Java. Otherwise cwebp returns the same exit code for a file it
-        // cannot create (retryable) and an image it cannot decode (rejected).
-        Process process = new ProcessBuilder(cwebp, "-quiet", "-metadata", "none", "-q", "85",
-                "-resize", pixels, pixels, original.toString(), "-o", "-")
-                .redirectError(ProcessBuilder.Redirect.DISCARD)
-                .redirectOutput(output.toFile())
-                .start();
+    private void normalize(Path original, Path output, String format, int side) throws IOException {
+        // FFmpeg autorotates (including reflections) before scaling. Decode only the checked
+        // image format and keep the temporary PNG no larger than the largest requested size.
+        String demuxer = format.equals("PNG") ? "png_pipe" : "mjpeg";
+        ProcessBuilder command = new ProcessBuilder("ffmpeg", "-nostdin", "-v", "error",
+                "-protocol_whitelist", "file", "-xerror", "-err_detect", "explode",
+                "-f", demuxer, "-i", original.toString(), "-map", "0:v:0", "-frames:v", "1",
+                "-map_metadata", "-1", "-vf", "scale=" + side + ":" + side,
+                "-c:v", "png", "-threads", "1", "-f", "image2pipe", "pipe:1");
+        checkExit("ffmpeg", run(command.redirectOutput(output.toFile())));
+    }
 
+    private void resize(Path normalized, Path output, int side) throws IOException {
+        String pixels = Integer.toString(side);
+        ProcessBuilder command = new ProcessBuilder(cwebp, "-quiet", "-metadata", "none", "-q", "85",
+                "-resize", pixels, pixels, normalized.toString(), "-o", "-");
+        checkExit(cwebp, run(command.redirectOutput(output.toFile())));
+    }
+
+    // After the original passes validation, failures belong to the worker and should retry.
+    private static void checkExit(String tool, int exitCode) {
+        if (exitCode != 0) {
+            throw new IllegalStateException(tool + " stopped with exit code " + exitCode);
+        }
+    }
+
+    private static int run(ProcessBuilder command) throws IOException {
+        String tool = command.command().getFirst();
+        Process process = command.redirectError(ProcessBuilder.Redirect.DISCARD).start();
         try {
             if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                throw new IllegalStateException("cwebp did not finish within " + TIMEOUT_SECONDS + " seconds");
+                throw new IllegalStateException(tool + " did not finish within " + TIMEOUT_SECONDS + " seconds");
             }
-            return switch (process.exitValue()) {
-                case 0 -> true;
-                case 1 -> false;
-                default -> throw new IllegalStateException("cwebp stopped with exit code " + process.exitValue());
-            };
+            return process.exitValue();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new IllegalStateException("Interrupted while waiting for cwebp", e);
+            throw new IllegalStateException("Interrupted while waiting for " + tool, e);
         } finally {
             if (process.isAlive()) {
                 process.destroyForcibly();

@@ -38,7 +38,7 @@ FLO-FLOW/
     ├── frontend/               웹 화면. transcoder api를 호출한다 (Vite 개발 서버 5173)
     └── transcoder/
         ├── api/                HTTP API (8080). 업로드와 전달을 받고, MySQL을 읽고 쓰는 유일한 앱
-        ├── worker/             음원 검사와 커버 변환 (8081). ffprobe, cwebp를 사용한다
+        ├── worker/             음원 검사와 커버 변환 (8081). ffprobe, ffmpeg, cwebp를 사용한다
         ├── transcode-worker/   변환 (8082). 원본을 AAC 64/128/256kbps HLS로 바꿔 S3에 저장한다
         ├── common/             앱끼리 공유하는 큐 이름과 메시지 타입
         ├── observability/      Prometheus 수집 설정, Grafana 데이터 소스와 대시보드

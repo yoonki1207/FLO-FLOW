@@ -13,7 +13,7 @@ client → api → S3        원본 저장
 api ← RabbitMQ ← worker  검증 결과
 api → RabbitMQ  변환 요청 (통과한 업로드) → transcode-worker (S3에서 읽어 HLS로 변환해 S3에 저장)
 api ← RabbitMQ ← transcode-worker  변환 결과 (실패는 DLQ로)
-api → RabbitMQ  cover.requests → worker (이미지 검사 후 cwebp로 두 크기 변환 → S3)
+api → RabbitMQ  cover.requests → worker (원본 검사 → FFmpeg 방향 보정 → cwebp로 두 크기 변환 → S3)
 api ← RabbitMQ  cover.results  ← worker
 player → api → MySQL               최신 변환 상태와 재생 가능 기간 확인
 player ← api ← S3                  HLS 재생목록과 음원 조각
@@ -25,7 +25,7 @@ api → S3                            음원과 커버를 S3 안에서 복사하
 ```
 
 - `api` (8080): HTTP API. MySQL은 api만 읽고 쓴다.
-- `worker` (8081)는 ffprobe로 음원을 검사하고 별도의 큐에서 커버를 받아 cwebp로 변환한다. DB에 접근하지 않는다.
+- `worker` (8081)는 ffprobe로 음원을 검사하고 별도의 큐에서 커버를 받아 FFmpeg와 cwebp로 변환한다. DB에 접근하지 않는다.
 - `transcode-worker` (8082): 큐에서 받은 변환 요청대로 원본을 FFmpeg로 AAC(64/128/256kbps) HLS로 변환해 S3에 저장한다. DB에 접근하지 않는다.
 - `common`: 큐 이름과 메시지 타입.
 
@@ -120,7 +120,8 @@ curl -F 'metadata=@release.json;type=application/json' -F files=@01.wav -F files
 | 접수 | 파일 이름은 음원과 중복할 수 없다. 누락, 중복, 미지정 파일, 빈 파일, 10 MiB 초과 또는 지원하지 않는 확장자는 HTTP 400 또는 해당 폴더 `REJECTED`로 처리한다. |
 | 저장 | 커버 원본은 `covers/originals/{coverId}.jpg` 또는 `.png`에 저장한다. 앨범과 커버 행, 음원 및 커버의 outbox 요청은 하나의 트랜잭션에 기록한다. 행 없이 남은 원본은 기본 7일의 유예 기간 후 정리한다. |
 | 검사 | 워커는 JPEG(`.jpg`, `.jpeg`)와 PNG(`.png`)의 실제 형식, 정사각형 여부 및 최대 4096×4096 픽셀을 검사한다. 손상된 파일이나 규격 위반은 커버만 `REJECTED`가 된다. |
-| 변환 | 메타데이터를 제거하고 품질 85로 한 변이 최대 150px, 500px인 WebP 두 개를 만든다. 작은 원본은 확대하지 않는다. `covers/processed/{coverId}/{size}.webp`에 두 장이 모두 저장되면 `SUCCEEDED`를 보낸다. |
+| 방향 보정 | cwebp가 원본을 끝까지 읽을 수 있는지 먼저 확인한다. FFmpeg가 EXIF 방향에 따라 회전과 반전을 적용해 한 변이 최대 500px인 임시 PNG를 만든다. 작은 원본은 확대하지 않는다. |
+| 변환 | cwebp가 임시 PNG에서 메타데이터를 제거하고 품질 85로 한 변이 최대 150px, 500px인 WebP 두 개를 만든다. `covers/processed/{coverId}/{size}.webp`에 두 장이 모두 저장되면 `SUCCEEDED`를 보낸다. |
 | 복구 | 워커 오류는 1·2·4·8·16초 간격으로 재시도한다. 모두 실패하면 API가 `cover.requests.dlq`에서 요청을 받아 `FAILED`로 기록한다. 재전달된 요청은 같은 키에 쓰고, API는 `PENDING` 상태만 변경한다. |
 | 시간 초과 | 결과 저장이 반복해서 실패하면 메시지가 `cover.results.dlq`에 남는다. API는 기본 1분마다 접수 후 30분을 넘긴 `PENDING` 커버를 `FAILED`로 바꾼다. 기준은 `cover.pending.deadline`으로 조정한다. |
 | 정리 | 중간에 저장된 WebP는 처리 중이거나 성공한 커버에 속하면 보존한다. 실패나 거절로 남은 WebP와 주인 없는 파일은 저장 후 기본 7일이 지나면 정리한다. |
