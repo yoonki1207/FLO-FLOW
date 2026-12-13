@@ -4,18 +4,6 @@
 
 유통사가 HTTP나 S3로 보낸 앨범을 받아 음원은 HLS로, 커버는 WebP로 변환합니다. 운영자는 백오피스에서 앨범별 접수 결과와 곡별 재생 가능 여부를 확인하고, 재생 가능한 음원을 웹에서 들어볼 수 있습니다.
 
-### 샘플 앨범 ‘사계’
-
-<img src="src/transcoder/samples/ingest/cover-preview.webp" alt="사계 샘플 앨범의 사계절을 그린 커버" width="150" height="150" />
-
-위 이미지는 [견본 스크립트](src/transcoder/samples/ingest/sample-media.sh)가 생성한 768×768 PNG를 워커가 변환한 500×500 WebP입니다. [로컬에서 실행](#개발-모드)한 뒤 **배치 목록 → 배치 상세 → 앨범 상세**로 들어가면 커버와 아티스트, 트랙별 처리 결과를 함께 볼 수 있습니다.
-
-| 수록곡 | 음원 검사 | HLS 변환 | 재생 |
-| --- | --- | --- | --- |
-| 봄날 | 통과 | 완료 | 가능 |
-| 여름밤 | 통과 | 완료 | 가능 |
-| 가을비 (Inst.) | 거절 · WAV 안의 ADPCM 코덱 | 건너뜀 | 불가 |
-
 커버와 음원은 서로 다른 큐에서 처리합니다. 손상된 커버가 들어와도 정상 음원은 변환을 계속합니다. [커버 규격과 처리 상태](src/transcoder/README.md#앨범-커버)
 
 ## 목적
@@ -26,7 +14,8 @@
 
 ## 아키텍처
 
-<img width="671" height="417" alt="Screenshot 2026-12-12 at 2 06 31 AM" src="https://github.com/user-attachments/assets/0d3ee78a-33b0-4373-a272-e6eadc44e53f" />
+<img width="860" height="591" alt="Screenshot 2026-12-13 at 9 14 12 PM" src="https://github.com/user-attachments/assets/c377cb62-df26-47ee-a290-1969a23f2342" />
+
 
 
 ### 디렉토리 구조
@@ -202,8 +191,8 @@ API 사용법과 상태 값은 [src/transcoder/README.md](src/transcoder/README.
 종료:
 
 ```sh
-docker compose down      # 데이터는 남긴다
-docker compose down -v   # 데이터까지 지운다
+docker compose down      # 컨테이너 중지 및 삭제
+docker compose down -v   # 볼륨까지 지우려면
 ```
 
 테스트 (저장소 루트에서 한 줄씩 실행한다):
