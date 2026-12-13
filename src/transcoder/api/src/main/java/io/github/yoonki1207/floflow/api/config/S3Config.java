@@ -3,6 +3,7 @@ package io.github.yoonki1207.floflow.api.config;
 import io.github.yoonki1207.floflow.api.service.IngestBatchService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -60,10 +61,10 @@ public class S3Config {
         return DefaultCredentialsProvider.builder().build();
     }
 
-    /** Runs once at startup, so the app fails fast if it cannot reach its storage. */
+    /** Finish before context refresh starts the cleanup tasks, even on an empty MinIO. */
     @Bean
-    ApplicationRunner createBucketIfMissing(S3Client s3Client, S3Properties properties) {
-        return args -> {
+    SmartInitializingSingleton createBucketIfMissing(S3Client s3Client, S3Properties properties) {
+        return () -> {
             String bucket = properties.bucket();
             try {
                 s3Client.headBucket(request -> request.bucket(bucket));

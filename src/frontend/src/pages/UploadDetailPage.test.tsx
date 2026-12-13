@@ -6,7 +6,10 @@ import { fetchUpload, type Upload } from '../api/uploads.ts'
 import { connectPlayback } from '../components/playback.ts'
 import UploadDetailPage from './UploadDetailPage.tsx'
 
-vi.mock('../api/uploads.ts')
+vi.mock(import('../api/uploads.ts'), async (original) => ({
+  ...await original(),
+  fetchUpload: vi.fn(),
+}))
 vi.mock('../components/playback.ts', async (importOriginal) => ({
   ...await importOriginal<typeof import('../components/playback.ts')>(),
   connectPlayback: vi.fn(() => ({ dispose: vi.fn(), setLevel: vi.fn() })),

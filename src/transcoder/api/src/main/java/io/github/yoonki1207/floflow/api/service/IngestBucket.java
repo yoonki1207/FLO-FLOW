@@ -20,7 +20,7 @@ import software.amazon.awssdk.services.s3.model.S3Object;
 
 /**
  * The bucket distributors upload their batches to. The api reads small JSON files from it, lists
- * the audio files of a release, and writes each batch's result file. It never reads an audio
+ * the media files of a release, and writes each batch's result file. It never reads an audio
  * file's content from here, apart from the few bytes {@link UploadService} checks.
  */
 @Component
@@ -82,7 +82,7 @@ public class IngestBucket {
             // Some upload tools show a folder by creating an empty file whose key ends in a slash.
             if (!object.key().endsWith("/")) {
                 files.add(new DeliveredFile.InBucket(
-                        bucket, object.key(), object.key().substring(folder.length()), object.size()));
+                        bucket, object.key(), object.key().substring(folder.length()), object.size(), object.eTag()));
             }
         }
         return files;

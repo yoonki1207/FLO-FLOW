@@ -3,17 +3,34 @@ package io.github.yoonki1207.floflow.api.config;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentMatchers;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.DefaultApplicationArguments;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.util.unit.DataSize;
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.HeadBucketRequest;
 
 class S3ConfigTests {
+
+    @Test
+    void preparesTheMediaBucketBeforeScheduledCleanupStarts() {
+        S3Client s3 = mock(S3Client.class);
+        S3Properties storage = new S3Properties(null, null, null, null, "media");
+        try (var context = new AnnotationConfigApplicationContext()) {
+            context.registerBean("mediaBucket", Object.class, () -> new S3Config().createBucketIfMissing(s3, storage));
+            // Scheduled tasks start on context refresh, before Boot invokes application runners.
+            context.refresh();
+            verify(s3).headBucket(ArgumentMatchers.<Consumer<HeadBucketRequest.Builder>>any());
+        }
+    }
 
     @Test
     void refusesAnIngestBucketThatIsAlsoTheBucketOfTheOriginals() {

@@ -3,12 +3,20 @@ package io.github.yoonki1207.floflow.worker;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
 
+import io.github.yoonki1207.floflow.common.CoverQueues;
+import io.github.yoonki1207.floflow.common.CoverRequest;
+import io.github.yoonki1207.floflow.common.CoverResult;
 import io.github.yoonki1207.floflow.common.UploadQueues;
 import io.github.yoonki1207.floflow.common.UploadValidationRequest;
 import io.github.yoonki1207.floflow.common.UploadValidationResult;
 import io.github.yoonki1207.floflow.worker.config.S3Properties;
+import java.awt.image.BufferedImage;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.UUID;
+import javax.imageio.ImageIO;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -21,7 +29,7 @@ import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.NoSuchBucketException;
 
 /**
- * Runs the whole worker against real RabbitMQ and MinIO containers and the real ffprobe. The
+ * Runs the whole worker against real RabbitMQ and MinIO containers, ffprobe and cwebp. The
  * test plays the api: it stores a file, asks for a check, and reads the verdict.
  */
 @Import(TestcontainersConfiguration.class)
@@ -51,6 +59,71 @@ class WorkerApplicationTests {
 
     @Test
     void contextLoads() {
+    }
+
+    @Test
+    void storesWebpCoversBeforeReportingSuccess() throws Exception {
+        UUID id = UUID.randomUUID();
+        String key = "covers/originals/" + id + ".png";
+        Path file = directory.resolve("cover.png");
+        ImageIO.write(new BufferedImage(600, 600, BufferedImage.TYPE_INT_RGB), "png", file.toFile());
+        CoverRequest request = new CoverRequest(id, key);
+        rabbitTemplate.convertAndSend(CoverQueues.REQUESTS, request);
+        // The original is temporarily unavailable. Once it appears the retry must succeed,
+        // and replaying the same request must produce the same result at the same keys.
+        Thread.sleep(1_500);
+        s3Client.putObject(put -> put.bucket(s3Properties.bucket()).key(key), file);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (attempt == 1) {
+                rabbitTemplate.convertAndSend(CoverQueues.REQUESTS, request);
+            }
+            assertThat(awaitCoverResult()).isEqualTo(new CoverResult(id, CoverResult.Status.SUCCEEDED,
+                    600, 600, null));
+            for (int size : new int[] {150, 500}) {
+                String output = "covers/processed/" + id + "/" + size + ".webp";
+                assertThat(s3Client.headObject(head -> head.bucket(s3Properties.bucket()).key(output))
+                        .contentType()).isEqualTo("image/webp");
+            }
+        }
+    }
+
+    @Test
+    void rejectsAnUnreadableCoverWithoutStoringAnyVariants() throws Exception {
+        UUID id = UUID.randomUUID();
+        String key = "covers/originals/" + id + ".jpg";
+        Path file = Files.writeString(directory.resolve("cover.jpg"), "not an image");
+        s3Client.putObject(put -> put.bucket(s3Properties.bucket()).key(key), file);
+
+        rabbitTemplate.convertAndSend(CoverQueues.REQUESTS, new CoverRequest(id, key));
+
+        CoverResult result = awaitCoverResult();
+        assertThat(result.coverId()).isEqualTo(id);
+        assertThat(result.status()).isEqualTo(CoverResult.Status.REJECTED);
+        assertThat(result.failureReason()).isNotBlank();
+        assertThat(s3Client.listObjectsV2(list -> list.bucket(s3Properties.bucket())
+                .prefix("covers/processed/" + id + "/")).contents()).isEmpty();
+    }
+
+    @Test
+    void rejectsAFileThatGrewPastTheLimitAfterIngestListedIt() throws Exception {
+        UUID id = UUID.randomUUID();
+        String key = "covers/originals/" + id + ".png";
+        Path file = directory.resolve("cover.png");
+        ImageIO.write(new BufferedImage(100, 100, BufferedImage.TYPE_INT_RGB), "png", file.toFile());
+        try (var channel = Files.newByteChannel(file, StandardOpenOption.WRITE)) {
+            channel.position(10L * 1024 * 1024).write(ByteBuffer.wrap(new byte[4]));
+        }
+        s3Client.putObject(put -> put.bucket(s3Properties.bucket()).key(key), file);
+
+        rabbitTemplate.convertAndSend(CoverQueues.REQUESTS, new CoverRequest(id, key));
+
+        CoverResult result = awaitCoverResult();
+        assertThat(result.status()).isEqualTo(CoverResult.Status.REJECTED);
+        assertThat(result.failureReason()).contains("10 MiB");
+    }
+
+    private CoverResult awaitCoverResult() {
+        return rabbitTemplate.receiveAndConvert(CoverQueues.RESULTS, 15_000, new ParameterizedTypeReference<>() {});
     }
 
     @Test
@@ -91,16 +164,21 @@ class WorkerApplicationTests {
     @Test
     void movesARequestItCannotFinishToTheDeadLetterQueue() {
         UUID id = UUID.randomUUID();
-        // No file was stored under this key, so every attempt to download it fails.
+        // Neither file was stored, so every attempt to download them fails.
         UploadValidationRequest request = new UploadValidationRequest(id, "originals/" + id + ".wav");
+        CoverRequest cover = new CoverRequest(id, "covers/originals/" + id + ".png");
 
         rabbitTemplate.convertAndSend(UploadQueues.VALIDATION_REQUESTS, request);
+        rabbitTemplate.convertAndSend(CoverQueues.REQUESTS, cover);
 
         // The worker retries for about 31 seconds, gives up, and rejects it; RabbitMQ then moves it
         // to the dead-letter queue.
         UploadValidationRequest deadLettered = rabbitTemplate.receiveAndConvert(
                 UploadQueues.VALIDATION_REQUESTS_DLQ, 60_000, new ParameterizedTypeReference<>() {});
         assertThat(deadLettered).isEqualTo(request);
+        CoverRequest deadLetteredCover = rabbitTemplate.receiveAndConvert(
+                CoverQueues.REQUESTS_DLQ, 60_000, new ParameterizedTypeReference<>() {});
+        assertThat(deadLetteredCover).isEqualTo(cover);
     }
 
     private String store(UUID id, Path file, String extension) {

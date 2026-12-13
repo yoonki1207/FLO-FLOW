@@ -28,11 +28,8 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
-import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
-import software.amazon.awssdk.services.s3.model.CopyObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
-import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 
 @Service
 public class UploadService {
@@ -111,24 +108,7 @@ public class UploadService {
     public StoredOriginal store(DeliveredFile file, AudioFormat format) {
         UUID id = UUID.randomUUID();
         String key = originalKey(id, format);
-        switch (file) {
-            case DeliveredFile.Sent sent -> {
-                PutObjectRequest request = PutObjectRequest.builder().bucket(bucket).key(key).build();
-                try (InputStream in = sent.part().getInputStream()) {
-                    // Streams the file, so even a 1 GB upload is never held in memory.
-                    s3Client.putObject(request, RequestBody.fromInputStream(in, sent.size()));
-                } catch (IOException e) {
-                    throw new UncheckedIOException(e);
-                }
-            }
-            // The storage copies the file itself, so its bytes never pass through this app.
-            case DeliveredFile.InBucket dropped -> s3Client.copyObject(CopyObjectRequest.builder()
-                    .sourceBucket(dropped.bucket())
-                    .sourceKey(dropped.key())
-                    .destinationBucket(bucket)
-                    .destinationKey(key)
-                    .build());
-        }
+        file.store(s3Client, bucket, key);
         return new StoredOriginal(id, file.name(), format, file.size());
     }
 
@@ -254,6 +234,7 @@ public class UploadService {
             case DeliveredFile.InBucket dropped -> s3Client.getObjectAsBytes(GetObjectRequest.builder()
                     .bucket(dropped.bucket())
                     .key(dropped.key())
+                    .ifMatch(dropped.eTag())
                     .range("bytes=0-" + (AudioFormat.HEADER_LENGTH - 1))
                     .build()).asByteArray();
         };

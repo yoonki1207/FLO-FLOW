@@ -1,5 +1,6 @@
 package io.github.yoonki1207.floflow.worker.config;
 
+import io.github.yoonki1207.floflow.common.CoverQueues;
 import io.github.yoonki1207.floflow.common.UploadQueues;
 import org.springframework.amqp.core.Queue;
 import org.springframework.amqp.core.QueueBuilder;
@@ -11,7 +12,7 @@ import org.springframework.context.annotation.Configuration;
 @Configuration
 public class RabbitConfig {
 
-    // Spring creates each queue on the broker if it is missing. The api declares the same four
+    // Spring creates each queue on the broker if it is missing. The api declares the same
     // queues, so it does not matter which app starts first. The declarations must match the
     // api's exactly: RabbitMQ refuses a queue that is declared twice with different settings,
     // and it cannot change the settings of a queue that already exists.
@@ -37,6 +38,26 @@ public class RabbitConfig {
     @Bean
     Queue validationResultsDeadLetterQueue() {
         return QueueBuilder.durable(UploadQueues.VALIDATION_RESULTS_DLQ).build();
+    }
+
+    @Bean
+    Queue coverRequestsQueue() {
+        return withDeadLetterQueue(CoverQueues.REQUESTS, CoverQueues.REQUESTS_DLQ);
+    }
+
+    @Bean
+    Queue coverRequestsDeadLetterQueue() {
+        return QueueBuilder.durable(CoverQueues.REQUESTS_DLQ).build();
+    }
+
+    @Bean
+    Queue coverResultsQueue() {
+        return withDeadLetterQueue(CoverQueues.RESULTS, CoverQueues.RESULTS_DLQ);
+    }
+
+    @Bean
+    Queue coverResultsDeadLetterQueue() {
+        return QueueBuilder.durable(CoverQueues.RESULTS_DLQ).build();
     }
 
     /** Sends and reads message bodies as JSON instead of Java's own binary format. */

@@ -4,11 +4,13 @@ import io.github.yoonki1207.floflow.api.domain.AudioFormat;
 import io.github.yoonki1207.floflow.api.domain.CreditRole;
 import io.github.yoonki1207.floflow.api.domain.Distributor;
 import io.github.yoonki1207.floflow.api.domain.Release;
+import io.github.yoonki1207.floflow.api.domain.ReleaseCover;
 import io.github.yoonki1207.floflow.api.domain.Track;
 import io.github.yoonki1207.floflow.api.domain.TrackCredit;
 import io.github.yoonki1207.floflow.api.domain.TranscodeJob;
 import io.github.yoonki1207.floflow.api.domain.TranscodeJobStatus;
 import io.github.yoonki1207.floflow.api.domain.Upload;
+import io.github.yoonki1207.floflow.api.dto.CoverResponse;
 import io.github.yoonki1207.floflow.api.dto.ReleaseDelivery;
 import io.github.yoonki1207.floflow.api.dto.ReleaseDelivery.Contributor;
 import io.github.yoonki1207.floflow.api.dto.ReleaseDelivery.ParentalWarningType;
@@ -22,6 +24,7 @@ import io.github.yoonki1207.floflow.api.repository.ReleaseRepository;
 import io.github.yoonki1207.floflow.api.repository.TrackCreditRepository;
 import io.github.yoonki1207.floflow.api.repository.TrackRepository;
 import io.github.yoonki1207.floflow.api.repository.UploadRepository;
+import io.github.yoonki1207.floflow.api.service.CoverService.StoredCover;
 import io.github.yoonki1207.floflow.api.service.UploadService.StoredOriginal;
 import java.text.Normalizer;
 import java.time.Instant;
@@ -63,12 +66,13 @@ public class ReleaseService {
     private final UploadRepository uploadRepository;
     private final UploadService uploadService;
     private final TranscodeJobService transcodeJobService;
+    private final CoverService coverService;
     private final TransactionTemplate transaction;
 
     public ReleaseService(DistributorRepository distributorRepository, ReleaseRepository releaseRepository,
             TrackRepository trackRepository, TrackCreditRepository trackCreditRepository,
             UploadRepository uploadRepository, UploadService uploadService, TranscodeJobService transcodeJobService,
-            TransactionTemplate transaction) {
+            CoverService coverService, TransactionTemplate transaction) {
         this.distributorRepository = distributorRepository;
         this.releaseRepository = releaseRepository;
         this.trackRepository = trackRepository;
@@ -76,17 +80,18 @@ public class ReleaseService {
         this.uploadRepository = uploadRepository;
         this.uploadService = uploadService;
         this.transcodeJobService = transcodeJobService;
+        this.coverService = coverService;
         this.transaction = transaction;
     }
 
     /**
-     * Takes in one release: its description and one audio file per track. Everything is checked
+     * Takes in one release: its description, tracks and optional cover. Delivery checks run
      * before anything is stored, so a delivery that is refused leaves nothing behind.
      *
      * <p>The checks are written here, not as annotations on {@link ReleaseDelivery}, so they
      * apply whatever format the delivery arrived in.
      *
-     * @param files the audio files; each track names its own by file name
+     * @param files the audio files and optional cover, matched by name
      * @throws ResponseStatusException with 404 for an unknown distributor, 400 with the field or
      *                                 file that is wrong, or 409 if the distributor already
      *                                 delivered this release
@@ -95,7 +100,7 @@ public class ReleaseService {
         Distributor distributor = distributorRepository.findById(distributorId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
                         "No distributor has the id " + distributorId + "."));
-        List<StoredOriginal> originals = checkAndStore(
+        StoredFiles originals = checkAndStore(
                 distributorId, delivery, files.stream().map(DeliveredFile.Sent::new).toList());
 
         // Every row and every request to check a file is saved together or not at all.
@@ -103,40 +108,48 @@ public class ReleaseService {
 
         // New uploads have not been checked yet, so none has a transcode job.
         return response(stored.release(), distributor, stored.tracks(), stored.credits(), stored.uploads(),
-                Map.of(), Instant.now());
+                Map.of(), stored.cover(), Instant.now());
+    }
+
+    private record MatchedFiles(List<DeliveredFile> tracks, DeliveredFile cover) {
+    }
+
+    public record StoredFiles(List<StoredOriginal> tracks, StoredCover cover) {
     }
 
     /**
-     * Checks a delivery and stores its audio files, in that order, without writing to the
+     * Checks a delivery and stores its media files, in that order, without writing to the
      * database. {@link #record} writes the rows afterwards. The two are separate so a caller can
      * put changes of its own into the transaction that writes the rows.
      *
-     * @param files the audio files, however they arrived; each track names its own by file name
-     * @return the stored file of each track, in the order of the tracks
+     * @param files the audio files and optional cover, however they arrived
+     * @return the audio originals in track order, plus the cover if present
      * @throws ResponseStatusException with 400 and the field or file that is wrong, or 409 if the
      *                                 distributor already delivered this release
      */
-    public List<StoredOriginal> checkAndStore(UUID distributorId, ReleaseDelivery delivery,
+    public StoredFiles checkAndStore(UUID distributorId, ReleaseDelivery delivery,
             List<? extends DeliveredFile> files) {
         checkValues(delivery);
-        List<DeliveredFile> trackFiles = matchFiles(delivery.soundRecordings(), files);
+        MatchedFiles matched = matchFiles(delivery, files);
         if (releaseRepository.existsByDistributorIdAndDistributorReleaseId(
                 distributorId, delivery.distributorReleaseId())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "This distributor already delivered a release with the distributorReleaseId "
                             + delivery.distributorReleaseId() + ".");
         }
+        List<DeliveredFile> trackFiles = matched.tracks();
         List<AudioFormat> formats = trackFiles.stream().map(this::checkFile).toList();
 
         // The files go in first, so a row never points at a file that is not there. They stay
         // outside the transaction, so a slow delivery does not hold a database connection. If a
         // later step fails, the files stored so far have no rows, and OrphanOriginalCleanup
         // deletes them.
+        StoredCover cover = matched.cover() == null ? null : coverService.store(matched.cover());
         List<StoredOriginal> originals = new ArrayList<>();
         for (int i = 0; i < trackFiles.size(); i++) {
             originals.add(uploadService.store(trackFiles.get(i), formats.get(i)));
         }
-        return originals;
+        return new StoredFiles(originals, cover);
     }
 
     /**
@@ -157,6 +170,7 @@ public class ReleaseService {
                 trackCreditRepository.findByTrackIdIn(trackIds),
                 uploadRepository.findAllById(uploadIds),
                 transcodeJobService.latestJobs(uploadIds),
+                coverService.find(id),
                 Instant.now());
     }
 
@@ -189,7 +203,8 @@ public class ReleaseService {
     }
 
     /** What one delivery wrote, kept so the response needs no second read. */
-    public record Stored(Release release, List<Track> tracks, List<TrackCredit> credits, List<Upload> uploads) {
+    public record Stored(Release release, List<Track> tracks, List<TrackCredit> credits, List<Upload> uploads,
+            ReleaseCover cover) {
     }
 
     /**
@@ -201,7 +216,7 @@ public class ReleaseService {
      * @param originals what {@link #checkAndStore} returned for this delivery
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public Stored record(UUID distributorId, ReleaseDelivery delivery, List<StoredOriginal> originals) {
+    public Stored record(UUID distributorId, ReleaseDelivery delivery, StoredFiles originals) {
         ValidityPeriod period = delivery.validityPeriod();
         Release release = new Release(UUID.randomUUID(), distributorId, delivery.distributorReleaseId(),
                 delivery.icpn(), delivery.displayTitle(), delivery.displayArtistName(), delivery.releaseType(),
@@ -209,13 +224,14 @@ public class ReleaseService {
                 delivery.pLine(), period.startDateTime(), period.endDateTime(), Instant.now());
         releaseRepository.save(release);
 
+        ReleaseCover cover = originals.cover() == null ? null : coverService.record(release.getId(), originals.cover());
         List<Track> tracks = new ArrayList<>();
         List<TrackCredit> credits = new ArrayList<>();
         List<Upload> uploads = new ArrayList<>();
-        for (int i = 0; i < originals.size(); i++) {
+        for (int i = 0; i < originals.tracks().size(); i++) {
             SoundRecording recording = delivery.soundRecordings().get(i);
             // The upload row and its request to check the file, exactly as a single upload writes them.
-            Upload upload = uploadService.record(originals.get(i));
+            Upload upload = uploadService.record(originals.tracks().get(i));
             uploads.add(upload);
 
             Track track = new Track(UUID.randomUUID(), release.getId(), upload.getId(), recording.discNumber(),
@@ -235,7 +251,7 @@ public class ReleaseService {
                 credits.add(credit);
             }
         }
-        return new Stored(release, tracks, credits, uploads);
+        return new Stored(release, tracks, credits, uploads, cover);
     }
 
     /**
@@ -245,7 +261,8 @@ public class ReleaseService {
      * @param now the moment each track's {@code playable} is worked out for
      */
     private static ReleaseResponse response(Release release, Distributor distributor, List<Track> tracks,
-            List<TrackCredit> credits, List<Upload> uploads, Map<UUID, TranscodeJob> latestJobs, Instant now) {
+            List<TrackCredit> credits, List<Upload> uploads, Map<UUID, TranscodeJob> latestJobs,
+            ReleaseCover cover, Instant now) {
         Map<UUID, Upload> uploadsById = uploads.stream().collect(Collectors.toMap(Upload::getId, Function.identity()));
         Map<UUID, List<TrackCredit>> creditsByTrack = credits.stream()
                 .collect(Collectors.groupingBy(TrackCredit::getTrackId));
@@ -269,12 +286,13 @@ public class ReleaseService {
                 })
                 .toList();
 
-        return new ReleaseResponse(release.getId(), release.getDistributorId(), release.getDistributorReleaseId(),
+        return new ReleaseResponse(release.getId(), release.getDistributorId(), distributor.getName(),
+                release.getDistributorReleaseId(),
                 release.getUpc(), release.getReleaseType(), release.getTitle(), release.getDisplayArtist(),
                 release.getLabelName(), release.getGenre(), release.getReleaseDate(),
                 release.getOriginalReleaseDate(), release.getPLine(),
                 new ValidityPeriod(release.getAvailableFrom(), release.getAvailableUntil()),
-                release.getCreatedAt(), trackResponses);
+                release.getCreatedAt(), cover == null ? null : CoverResponse.from(cover), trackResponses);
     }
 
     /**
@@ -293,6 +311,9 @@ public class ReleaseService {
         checkLength(delivery.genre(), "genre", 100);
         require(delivery.releaseDate(), "releaseDate");
         checkLength(delivery.pLine(), "pLine", 255);
+        if (delivery.coverFileName() != null) {
+            requireText(delivery.coverFileName(), "coverFileName", 255);
+        }
 
         ValidityPeriod period = require(delivery.validityPeriod(), "validityPeriod");
         require(period.startDateTime(), "validityPeriod.startDateTime");
@@ -340,20 +361,26 @@ public class ReleaseService {
     }
 
     /**
-     * Pairs every track with the file its {@code fileName} names. Tracks and files must match
-     * one to one, so no track is stored without audio and no file is stored that nothing plays.
-     *
-     * @return each track's file, in the order of the tracks
+     * Reserve the declared cover, then match each remaining file to exactly one track.
      */
-    private static List<DeliveredFile> matchFiles(List<SoundRecording> recordings,
-            List<? extends DeliveredFile> files) {
+    private static MatchedFiles matchFiles(ReleaseDelivery delivery, List<? extends DeliveredFile> files) {
         Map<String, DeliveredFile> filesByName = new HashMap<>();
         for (DeliveredFile file : files) {
+            requireText(file.name(), "File name", 255);
             if (filesByName.put(nfc(file.name()), file) != null) {
                 throw badRequest("More than one file is named " + file.name() + ".");
             }
         }
 
+        DeliveredFile cover = null;
+        if (delivery.coverFileName() != null) {
+            cover = filesByName.remove(nfc(delivery.coverFileName()));
+            if (cover == null) {
+                throw badRequest("coverFileName names " + delivery.coverFileName() + ", but no file with that name was sent.");
+            }
+        }
+
+        List<SoundRecording> recordings = delivery.soundRecordings();
         // Which track already named each file.
         Map<String, Integer> namedBy = new HashMap<>();
         List<DeliveredFile> trackFiles = new ArrayList<>();
@@ -364,19 +391,20 @@ public class ReleaseService {
             if (earlier != null) {
                 throw badRequest(at + " names " + fileName + ", which soundRecordings[" + earlier + "] already names.");
             }
-            DeliveredFile file = filesByName.get(fileName);
+            if (cover != null && fileName.equals(nfc(cover.name()))) {
+                throw badRequest(at + " and coverFileName name the same file.");
+            }
+            DeliveredFile file = filesByName.remove(fileName);
             if (file == null) {
                 throw badRequest(at + " names " + fileName + ", but no file with that name was sent.");
             }
             trackFiles.add(file);
         }
 
-        for (DeliveredFile file : files) {
-            if (!namedBy.containsKey(nfc(file.name()))) {
-                throw badRequest("No soundRecordings item names the file " + file.name() + ".");
-            }
+        if (!filesByName.isEmpty()) {
+            throw badRequest("No soundRecordings item names the file " + filesByName.values().iterator().next().name() + ".");
         }
-        return trackFiles;
+        return new MatchedFiles(trackFiles, cover);
     }
 
     /**

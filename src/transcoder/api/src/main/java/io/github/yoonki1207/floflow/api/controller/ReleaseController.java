@@ -28,7 +28,7 @@ public class ReleaseController {
 
     /**
      * One release in one multipart request: a {@code metadata} part holding the JSON description,
-     * and one {@code files} part per audio file. {@code @RequestPart} reads the metadata part as
+     * and one {@code files} part per track and optional cover. {@code @RequestPart} reads the metadata part as
      * JSON, which is why that part must say {@code Content-Type: application/json}.
      */
     @PostMapping(path = "/distributors/{distributorId}/releases", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)

@@ -25,6 +25,7 @@ import io.github.yoonki1207.floflow.api.domain.IngestBatch;
 import io.github.yoonki1207.floflow.api.domain.IngestBatchRelease;
 import io.github.yoonki1207.floflow.api.domain.OutboxMessage;
 import io.github.yoonki1207.floflow.api.domain.Release;
+import io.github.yoonki1207.floflow.api.domain.ReleaseCover;
 import io.github.yoonki1207.floflow.api.domain.Track;
 import io.github.yoonki1207.floflow.api.domain.TrackCredit;
 import io.github.yoonki1207.floflow.api.domain.TranscodeJob;
@@ -35,11 +36,14 @@ import io.github.yoonki1207.floflow.api.repository.DistributorRepository;
 import io.github.yoonki1207.floflow.api.repository.IngestBatchReleaseRepository;
 import io.github.yoonki1207.floflow.api.repository.IngestBatchRepository;
 import io.github.yoonki1207.floflow.api.repository.OutboxMessageRepository;
+import io.github.yoonki1207.floflow.api.repository.ReleaseCoverRepository;
 import io.github.yoonki1207.floflow.api.repository.ReleaseRepository;
 import io.github.yoonki1207.floflow.api.repository.TrackCreditRepository;
 import io.github.yoonki1207.floflow.api.repository.TrackRepository;
 import io.github.yoonki1207.floflow.api.repository.TranscodeJobRepository;
 import io.github.yoonki1207.floflow.api.repository.UploadRepository;
+import io.github.yoonki1207.floflow.api.service.CoverService;
+import io.github.yoonki1207.floflow.api.service.IngestBucket;
 import io.github.yoonki1207.floflow.api.service.OrphanOriginalCleanup;
 import io.github.yoonki1207.floflow.api.service.OutboxCleanup;
 import io.github.yoonki1207.floflow.api.service.OutboxRelay;
@@ -49,6 +53,9 @@ import io.github.yoonki1207.floflow.api.service.RejectedOriginalCleanup;
 import io.github.yoonki1207.floflow.api.service.ReleaseService;
 import io.github.yoonki1207.floflow.api.service.TranscodeJobService;
 import io.github.yoonki1207.floflow.api.service.UploadService;
+import io.github.yoonki1207.floflow.common.CoverQueues;
+import io.github.yoonki1207.floflow.common.CoverRequest;
+import io.github.yoonki1207.floflow.common.CoverResult;
 import io.github.yoonki1207.floflow.common.IngestQueues;
 import io.github.yoonki1207.floflow.common.IngestReleaseRequest;
 import io.github.yoonki1207.floflow.common.TranscodeQueues;
@@ -81,6 +88,7 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.IllegalTransactionStateException;
+import org.springframework.web.server.ResponseStatusException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.ExpirationStatus;
@@ -91,7 +99,7 @@ import software.amazon.awssdk.services.s3.model.S3Exception;
  * so where a worker is needed the test plays its part.
  */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest
+@SpringBootTest(properties = "cover.pending.check-delay-ms=1000")
 @AutoConfigureMockMvc
 class ApiApplicationTests {
 
@@ -141,6 +149,12 @@ class ApiApplicationTests {
     OutboxCleanup outboxCleanup;
 
     @Autowired
+    CoverService covers;
+
+    @Autowired
+    ReleaseCoverRepository coverRepository;
+
+    @Autowired
     OrphanOriginalCleanup orphanOriginalCleanup;
 
     @Autowired
@@ -160,6 +174,9 @@ class ApiApplicationTests {
 
     @Autowired
     IngestProperties ingestProperties;
+
+    @Autowired
+    IngestBucket ingestBucket;
 
     @Autowired
     IngestBatchRepository ingestBatchRepository;
@@ -630,6 +647,94 @@ class ApiApplicationTests {
     }
 
     @Test
+    void acceptsAnOptionalCoverSeparatelyFromTheTracks() throws Exception {
+        String releaseId = deliverWithCover();
+        String releasePath = "/api/v1/releases/" + releaseId;
+        String image = releasePath + "/cover?size=";
+        mockMvc.perform(get(image + 150)).andExpect(status().isNotFound());
+        mockMvc.perform(get(image + 800)).andExpect(status().isBadRequest());
+
+        CoverRequest request = awaitCoverRequest(releaseId);
+        assertThat(request.originalKey()).isEqualTo("covers/originals/" + request.coverId() + ".jpg");
+        assertThat(outboxMessageFor(request.coverId().toString()).getDestination()).isEqualTo(CoverQueues.REQUESTS);
+        // Simulate the worker writing both objects before reporting success.
+        for (int size : List.of(150, 500)) {
+            s3Client.putObject(put -> put.bucket(s3Properties.bucket()).key(CoverRequest.processedKey(request.coverId(), size)),
+                    RequestBody.fromString("WebP-" + size));
+        }
+        CoverResult result = new CoverResult(request.coverId(), CoverResult.Status.SUCCEEDED, 768, 768, null);
+        rabbitTemplate.convertAndSend(CoverQueues.RESULTS, result);
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                mockMvc.perform(get(releasePath))
+                        .andExpect(jsonPath("$.cover.status").value("SUCCEEDED"))
+                        .andExpect(jsonPath("$.cover.originalWidth").value(768))
+                        .andExpect(jsonPath("$.cover.originalHeight").value(768))
+                        .andExpect(jsonPath("$.cover.thumbnailUrl").value(image + 150))
+                        .andExpect(jsonPath("$.cover.mediumUrl").value(image + 500))
+                        .andExpect(jsonPath("$.cover.originalKey").doesNotExist()));
+
+        // Duplicate and late reports cannot undo a completed cover.
+        covers.applyResult(result);
+        covers.markFailed(request.coverId());
+        for (int size : List.of(150, 500)) {
+            mockMvc.perform(get(image + size))
+                    .andExpect(status().isOk())
+                    .andExpect(content().contentType("image/webp"))
+                    .andExpect(content().bytes(("WebP-" + size).getBytes(StandardCharsets.UTF_8)));
+        }
+
+        // Uncommitted originals are eventually removed, but neither owned files nor WebPs are touched.
+        String orphan = "covers/originals/" + UUID.randomUUID() + ".png";
+        putObject(orphan);
+        orphanOriginalCleanup.deleteOrphansStoredBefore(Instant.now().minusSeconds(60));
+        assertThat(objectExists(orphan)).isTrue();
+        orphanOriginalCleanup.deleteOrphansStoredBefore(Instant.now().plusSeconds(60));
+        assertThat(objectExists(orphan)).isFalse();
+        assertThat(objectExists(request.originalKey())).isTrue();
+        assertThat(objectExists(CoverRequest.processedKey(request.coverId(), 500))).isTrue();
+    }
+
+    @Test
+    void stopsWaitingForMissingCoverResultsAfterTheDeadline() throws Exception {
+        String body = deliver(registerDistributor(), "LOST").andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        UUID releaseId = UUID.fromString(JsonPath.read(body, "$.id"));
+        UUID coverId = UUID.randomUUID();
+        coverRepository.save(new ReleaseCover(coverId, releaseId, "cover.png",
+                "covers/originals/" + coverId + ".png", Instant.now().minus(Duration.ofMinutes(31))));
+
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                mockMvc.perform(get("/api/v1/releases/" + releaseId))
+                        .andExpect(jsonPath("$.cover.status").value("FAILED"))
+                        .andExpect(jsonPath("$.cover.failureReason").value("Cover processing timed out."))
+                        .andExpect(jsonPath("$.tracks[*].upload.status", contains("PENDING", "PENDING"))));
+    }
+
+    @Test
+    void failsOnlyTheCoverWhenTheWorkerExhaustsItsRetries() throws Exception {
+        String id = deliverWithCover();
+        CoverRequest request = awaitCoverRequest(id);
+        // The worker wrote the thumbnail but could not finish the second upload.
+        String partial = CoverRequest.processedKey(request.coverId(), CoverRequest.THUMBNAIL_SIZE);
+        putObject(partial);
+        orphanOriginalCleanup.deleteOrphansStoredBefore(Instant.now().plusSeconds(60));
+        assertThat(objectExists(partial)).isTrue();
+        rabbitTemplate.convertAndSend(CoverQueues.REQUESTS_DLQ, request);
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                mockMvc.perform(get("/api/v1/releases/" + id))
+                        .andExpect(jsonPath("$.cover.status").value("FAILED"))
+                        .andExpect(jsonPath("$.cover.failureReason").isNotEmpty())
+                        .andExpect(jsonPath("$.cover.mediumUrl").isEmpty())
+                        .andExpect(jsonPath("$.tracks[*].upload.status", contains("PENDING", "PENDING"))));
+
+        orphanOriginalCleanup.deleteOrphansStoredBefore(Instant.now().minusSeconds(60));
+        assertThat(objectExists(partial)).isTrue();
+        orphanOriginalCleanup.deleteOrphansStoredBefore(Instant.now().plusSeconds(60));
+        assertThat(objectExists(partial)).isFalse();
+        assertThat(objectExists(request.originalKey())).isTrue();
+    }
+
+    @Test
     void storesADeliveredReleaseAndAsksTheWorkerToCheckEachTrack() throws Exception {
         String distributorId = registerDistributor();
 
@@ -684,6 +789,7 @@ class ApiApplicationTests {
         // Reading it back gives what was delivered. Nothing is checked yet, so nothing is playable.
         mockMvc.perform(get("/api/v1/releases/" + releaseId))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.cover").isEmpty())
                 .andExpect(jsonPath("$.displayTitle").value("봄날"))
                 .andExpect(jsonPath("$.validityPeriod.startDateTime").value("2026-03-01T09:00:00Z"))
                 .andExpect(jsonPath("$.tracks[0].contributors[*].name").value(contains("김작사", "박작사", "이작곡")))
@@ -745,7 +851,7 @@ class ApiApplicationTests {
     @Test
     void refusesToRecordAReleaseOutsideATransaction() {
         // The refusal comes before the method runs, so what is passed does not matter.
-        assertThatThrownBy(() -> releaseService.record(UUID.randomUUID(), null, List.of()))
+        assertThatThrownBy(() -> releaseService.record(UUID.randomUUID(), null, null))
                 .isInstanceOf(IllegalTransactionStateException.class);
     }
 
@@ -771,13 +877,62 @@ class ApiApplicationTests {
     }
 
     @Test
+    void refusesToCopyACoverReplacedAfterListing() {
+        String folder = UUID.randomUUID() + "/album/resources/";
+        String key = folder + "cover.jpg";
+        drop(key, new byte[] {1, 2, 3});
+        var listed = ingestBucket.files(folder).getFirst();
+
+        drop(key, new byte[] {4, 5, 6});
+        assertThatThrownBy(() -> covers.store(listed))
+                .isInstanceOfSatisfying(S3Exception.class, e -> assertThat(e.statusCode()).isEqualTo(412));
+
+        // A retry lists the folder again and can copy the replacement.
+        var stored = covers.store(ingestBucket.files(folder).getFirst());
+        assertThat(s3Client.getObjectAsBytes(get -> get.bucket(s3Properties.bucket()).key(stored.key()))
+                .asByteArray()).containsExactly(4, 5, 6);
+    }
+
+    @Test
+    void rechecksTheSizeWhenAReplacementCoverExceedsTheLimit() {
+        String folder = UUID.randomUUID() + "/album/resources/";
+        String key = folder + "cover.jpg";
+        drop(key, new byte[] {1});
+        var listed = ingestBucket.files(folder).getFirst();
+
+        drop(key, new byte[(int) CoverRequest.MAX_BYTES + 1]);
+        assertThatThrownBy(() -> covers.store(listed))
+                .isInstanceOfSatisfying(S3Exception.class, e -> assertThat(e.statusCode()).isEqualTo(412));
+
+        var replacement = ingestBucket.files(folder).getFirst();
+        assertThatThrownBy(() -> covers.store(replacement))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode().value()).isEqualTo(400);
+                    assertThat(e.getReason()).contains("10 MiB");
+                });
+    }
+
+    @Test
+    void refusesToReadAnAudioHeaderReplacedAfterListing() {
+        String folder = UUID.randomUUID() + "/album/resources/";
+        String key = folder + "01.flac";
+        drop(key, FLAC);
+        var listed = ingestBucket.files(folder).getFirst();
+
+        drop(key, WAV);
+        assertThatThrownBy(() -> uploadService.check(listed))
+                .isInstanceOfSatisfying(S3Exception.class, e -> assertThat(e.statusCode()).isEqualTo(412));
+    }
+
+    @Test
     void takesInABatchADistributorUploadedToTheIngestBucket() throws Exception {
         String distributorId = registerDistributor();
         String batchId = "batch-" + UUID.randomUUID();
         String batch = distributorId + "/" + batchId + "/";
         byte[] signal = """
                 {"releases": ["complete", "one-file-short"]}""".getBytes(StandardCharsets.UTF_8);
-        drop(batch + "complete/release.json", description("B-2001"));
+        drop(batch + "complete/release.json", withCover("B-2001"));
+        drop(batch + "complete/resources/cover.jpg", new byte[] {1, 2, 3});
         drop(batch + "complete/resources/01-bomnal.flac", FLAC);
         drop(batch + "complete/resources/02-bomnal-inst.wav", WAV);
         drop(batch + "one-file-short/release.json", description("B-2002"));
@@ -823,6 +978,19 @@ class ApiApplicationTests {
                 .asByteArray()).isEqualTo(FLAC);
         assertThat(awaitRequestFor(UUID.fromString(flacUploadId)).objectKey())
                 .isEqualTo("originals/" + flacUploadId + ".flac");
+
+        CoverRequest art = awaitCoverRequest(releaseId);
+        assertThat(s3Client.getObjectAsBytes(request -> request.bucket(s3Properties.bucket()).key(art.originalKey()))
+                .asByteArray()).containsExactly(1, 2, 3);
+        rabbitTemplate.convertAndSend(CoverQueues.RESULTS,
+                new CoverResult(art.coverId(), CoverResult.Status.REJECTED, null, null, "Unreadable image."));
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                mockMvc.perform(get("/api/v1/releases/" + releaseId))
+                        .andExpect(jsonPath("$.cover.status").value("REJECTED"))
+                        .andExpect(jsonPath("$.cover.failureReason").value("Unreadable image."))
+                        .andExpect(jsonPath("$.cover.thumbnailUrl").isEmpty())
+                        .andExpect(jsonPath("$.tracks[*].upload.status", contains("PENDING", "PENDING"))));
+        mockMvc.perform(get("/api/v1/releases/" + releaseId + "/cover?size=500")).andExpect(status().isNotFound());
 
         // The distributor reads the result from a file in the batch's own folder.
         String ack = s3Client.getObjectAsBytes(request -> request
@@ -940,6 +1108,42 @@ class ApiApplicationTests {
                 .andExpect(status().isCreated())
                 .andReturn().getResponse().getContentAsString();
         return JsonPath.read(body, "$.id");
+    }
+
+    private static byte[] withCover(String id) {
+        return new String(description(id), StandardCharsets.UTF_8)
+                .replace("\"soundRecordings\":", "\"coverFileName\": \"cover.jpg\", \"soundRecordings\":")
+                .getBytes(StandardCharsets.UTF_8);
+    }
+
+    private String deliverWithCover() throws Exception {
+        String body = mockMvc.perform(multipart("/api/v1/distributors/" + registerDistributor() + "/releases")
+                        .file(new MockMultipartFile("metadata", "", "application/json", withCover("ART-1")))
+                        .file(new MockMultipartFile("files", "cover.jpg", null, new byte[] {1, 2, 3}))
+                        .file(new MockMultipartFile("files", "01-bomnal.flac", null, FLAC))
+                        .file(new MockMultipartFile("files", "02-bomnal-inst.wav", null, WAV)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.cover.status").value("PENDING"))
+                .andExpect(jsonPath("$.cover.mediumUrl").isEmpty())
+                .andExpect(jsonPath("$.distributorName").isNotEmpty())
+                .andExpect(jsonPath("$.tracks.length()").value(2))
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        return JsonPath.read(body, "$.id");
+    }
+
+    private CoverRequest awaitCoverRequest(String releaseId) {
+        UUID coverId = covers.find(UUID.fromString(releaseId)).getId();
+        for (int attempt = 0; attempt < 10; attempt++) {
+            CoverRequest request = rabbitTemplate.receiveAndConvert(
+                    CoverQueues.REQUESTS, 5_000, new ParameterizedTypeReference<>() {});
+            if (request == null) {
+                break;
+            }
+            if (request.coverId().equals(coverId)) {
+                return request;
+            }
+        }
+        throw new AssertionError("No cover request for release " + releaseId);
     }
 
     /** Delivers a single with two tracks, a FLAC and a WAV, whose availability began in the past. */

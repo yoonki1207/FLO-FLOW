@@ -12,7 +12,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 
 /**
- * The worker only reads files the api stored, so unlike the api it does not create the bucket.
+ * The api creates the bucket. The worker reads originals and writes processed covers into it.
  */
 @Configuration
 @EnableConfigurationProperties(S3Properties.class)

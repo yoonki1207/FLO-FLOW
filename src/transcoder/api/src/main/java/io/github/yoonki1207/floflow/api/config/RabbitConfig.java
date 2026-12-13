@@ -1,5 +1,6 @@
 package io.github.yoonki1207.floflow.api.config;
 
+import io.github.yoonki1207.floflow.common.CoverQueues;
 import io.github.yoonki1207.floflow.common.IngestQueues;
 import io.github.yoonki1207.floflow.common.TranscodeQueues;
 import io.github.yoonki1207.floflow.common.UploadQueues;
@@ -44,6 +45,26 @@ public class RabbitConfig {
     @Bean
     Queue validationResultsDeadLetterQueue() {
         return QueueBuilder.durable(UploadQueues.VALIDATION_RESULTS_DLQ).build();
+    }
+
+    @Bean
+    Queue coverRequestsQueue() {
+        return withDeadLetterQueue(CoverQueues.REQUESTS, CoverQueues.REQUESTS_DLQ);
+    }
+
+    @Bean
+    Queue coverRequestsDeadLetterQueue() {
+        return QueueBuilder.durable(CoverQueues.REQUESTS_DLQ).build();
+    }
+
+    @Bean
+    Queue coverResultsQueue() {
+        return withDeadLetterQueue(CoverQueues.RESULTS, CoverQueues.RESULTS_DLQ);
+    }
+
+    @Bean
+    Queue coverResultsDeadLetterQueue() {
+        return QueueBuilder.durable(CoverQueues.RESULTS_DLQ).build();
     }
 
     @Bean
