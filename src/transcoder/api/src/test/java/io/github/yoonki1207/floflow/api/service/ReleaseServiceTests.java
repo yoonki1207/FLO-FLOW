@@ -140,8 +140,10 @@ class ReleaseServiceTests {
 
         ReleaseService.StoredFiles originals = service.checkAndStore(DISTRIBUTOR_ID,
                 delivery(recording(1, "a.flac"), recording(2, "b.flac")),
-                List.of(new DeliveredFile.InBucket("drop-bucket", "d/batch/album/resources/b.flac", "b.flac", 20),
-                        new DeliveredFile.InBucket("drop-bucket", "d/batch/album/resources/a.flac", "a.flac", 10)));
+                List.of(new DeliveredFile.InBucket("drop-bucket", "d/batch/album/resources/b.flac",
+                                "b.flac", 20, "etag-b"),
+                        new DeliveredFile.InBucket("drop-bucket", "d/batch/album/resources/a.flac",
+                                "a.flac", 10, "etag-a")));
 
         // One stored file per track, in the order of the tracks, not of the files.
         assertThat(originals.tracks()).extracting(UploadService.StoredOriginal::filename).containsExactly("a.flac", "b.flac");

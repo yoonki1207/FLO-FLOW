@@ -45,7 +45,7 @@ class IngestReleaseServiceTests {
     private static final String FOLDER = DISTRIBUTOR_ID + "/batch-1/album-a/";
 
     private static final DeliveredFile.InBucket AUDIO = new DeliveredFile.InBucket(
-            "ingest", FOLDER + "resources/01.flac", "01.flac", 4_096);
+            "ingest", FOLDER + "resources/01.flac", "01.flac", 4_096, "etag-01");
 
     // Stand-ins that record calls instead of talking to real storage or a database. The
     // checks and the storing of a delivery are ReleaseService's, so that is a stand-in too:
@@ -178,7 +178,7 @@ class IngestReleaseServiceTests {
     @Test
     void rejectsAFolderWithAnEmptyAudioFile() {
         when(bucket.files(FOLDER + "resources/")).thenReturn(List.of(
-                AUDIO, new DeliveredFile.InBucket("ingest", FOLDER + "resources/02.flac", "02.flac", 0)));
+                AUDIO, new DeliveredFile.InBucket("ingest", FOLDER + "resources/02.flac", "02.flac", 0, "etag-02")));
 
         service.process(folder.getId());
 
@@ -191,7 +191,8 @@ class IngestReleaseServiceTests {
     void rejectsAFolderWithAnAudioFileOverTheSizeLimit() {
         // One byte more than the 1 MB these tests allow.
         when(bucket.files(FOLDER + "resources/")).thenReturn(List.of(
-                new DeliveredFile.InBucket("ingest", FOLDER + "resources/big.wav", "big.wav", 1024 * 1024 + 1)));
+                new DeliveredFile.InBucket("ingest", FOLDER + "resources/big.wav", "big.wav",
+                        1024 * 1024 + 1, "etag-big")));
 
         service.process(folder.getId());
 

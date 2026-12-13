@@ -32,10 +32,11 @@ public sealed interface DeliveredFile {
                     throw new UncheckedIOException(e);
                 }
             }
-            // The storage copies the file itself, so its bytes never pass through this app.
+            // If the source changed, let the listener retry from a fresh listing and recheck the files.
             case DeliveredFile.InBucket dropped -> s3Client.copyObject(CopyObjectRequest.builder()
                     .sourceBucket(dropped.bucket())
                     .sourceKey(dropped.key())
+                    .copySourceIfMatch(dropped.eTag())
                     .destinationBucket(bucket)
                     .destinationKey(key)
                     .build());
@@ -63,8 +64,9 @@ public sealed interface DeliveredFile {
      * @param bucket the bucket it was uploaded to
      * @param key its full key in that bucket
      * @param name its path below the release's {@code resources/} folder
+     * @param eTag the ETag listed with the size, used for both the header check and the copy
      */
-    record InBucket(String bucket, String key, String name, long size) implements DeliveredFile {
+    record InBucket(String bucket, String key, String name, long size, String eTag) implements DeliveredFile {
     }
 
 }

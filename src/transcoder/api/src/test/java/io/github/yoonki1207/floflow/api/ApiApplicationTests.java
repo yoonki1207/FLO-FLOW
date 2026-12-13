@@ -43,6 +43,7 @@ import io.github.yoonki1207.floflow.api.repository.TrackRepository;
 import io.github.yoonki1207.floflow.api.repository.TranscodeJobRepository;
 import io.github.yoonki1207.floflow.api.repository.UploadRepository;
 import io.github.yoonki1207.floflow.api.service.CoverService;
+import io.github.yoonki1207.floflow.api.service.IngestBucket;
 import io.github.yoonki1207.floflow.api.service.OrphanOriginalCleanup;
 import io.github.yoonki1207.floflow.api.service.OutboxCleanup;
 import io.github.yoonki1207.floflow.api.service.OutboxRelay;
@@ -87,6 +88,7 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.IllegalTransactionStateException;
+import org.springframework.web.server.ResponseStatusException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.ExpirationStatus;
@@ -172,6 +174,9 @@ class ApiApplicationTests {
 
     @Autowired
     IngestProperties ingestProperties;
+
+    @Autowired
+    IngestBucket ingestBucket;
 
     @Autowired
     IngestBatchRepository ingestBatchRepository;
@@ -869,6 +874,54 @@ class ApiApplicationTests {
                         assertThat(rule.value()).isEqualTo("/BatchComplete.json");
                     });
                 });
+    }
+
+    @Test
+    void refusesToCopyACoverReplacedAfterListing() {
+        String folder = UUID.randomUUID() + "/album/resources/";
+        String key = folder + "cover.jpg";
+        drop(key, new byte[] {1, 2, 3});
+        var listed = ingestBucket.files(folder).getFirst();
+
+        drop(key, new byte[] {4, 5, 6});
+        assertThatThrownBy(() -> covers.store(listed))
+                .isInstanceOfSatisfying(S3Exception.class, e -> assertThat(e.statusCode()).isEqualTo(412));
+
+        // A retry lists the folder again and can copy the replacement.
+        var stored = covers.store(ingestBucket.files(folder).getFirst());
+        assertThat(s3Client.getObjectAsBytes(get -> get.bucket(s3Properties.bucket()).key(stored.key()))
+                .asByteArray()).containsExactly(4, 5, 6);
+    }
+
+    @Test
+    void rechecksTheSizeWhenAReplacementCoverExceedsTheLimit() {
+        String folder = UUID.randomUUID() + "/album/resources/";
+        String key = folder + "cover.jpg";
+        drop(key, new byte[] {1});
+        var listed = ingestBucket.files(folder).getFirst();
+
+        drop(key, new byte[(int) CoverRequest.MAX_BYTES + 1]);
+        assertThatThrownBy(() -> covers.store(listed))
+                .isInstanceOfSatisfying(S3Exception.class, e -> assertThat(e.statusCode()).isEqualTo(412));
+
+        var replacement = ingestBucket.files(folder).getFirst();
+        assertThatThrownBy(() -> covers.store(replacement))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode().value()).isEqualTo(400);
+                    assertThat(e.getReason()).contains("10 MiB");
+                });
+    }
+
+    @Test
+    void refusesToReadAnAudioHeaderReplacedAfterListing() {
+        String folder = UUID.randomUUID() + "/album/resources/";
+        String key = folder + "01.flac";
+        drop(key, FLAC);
+        var listed = ingestBucket.files(folder).getFirst();
+
+        drop(key, WAV);
+        assertThatThrownBy(() -> uploadService.check(listed))
+                .isInstanceOfSatisfying(S3Exception.class, e -> assertThat(e.statusCode()).isEqualTo(412));
     }
 
     @Test

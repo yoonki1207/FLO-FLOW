@@ -234,6 +234,7 @@ public class UploadService {
             case DeliveredFile.InBucket dropped -> s3Client.getObjectAsBytes(GetObjectRequest.builder()
                     .bucket(dropped.bucket())
                     .key(dropped.key())
+                    .ifMatch(dropped.eTag())
                     .range("bytes=0-" + (AudioFormat.HEADER_LENGTH - 1))
                     .build()).asByteArray();
         };

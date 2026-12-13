@@ -152,6 +152,7 @@ curl localhost:8080/api/v1/ingest-batches/<id>
 
 - api는 `BatchComplete.json`이 올라와야 배치를 처리한다. MinIO가 그 파일이 생긴 것을 RabbitMQ로 알린다.
 - MinIO가 음원은 `transcoder` 버킷의 `originals/`로, 커버는 `covers/originals/`로 복사한다. 그다음 검증, 변환, 조회는 HTTP 전달과 같다.
+- API는 파일 목록에서 받은 ETag를 음원 헤더 조회와 음원·커버 복사 조건으로 사용한다. 그사이 파일이 바뀌어 조건이 맞지 않으면 해당 앨범 폴더의 목록부터 다시 조회해 검증한다.
 - `Ack.json`은 접수 결과만 담는다. `REJECTED`는 유통사가 고칠 것(파일 없음, JSON 오류, 이미 보낸 앨범), `FAILED`는 서버 쪽 장애다.
 - `BatchComplete.json`을 다시 올리면 `ACCEPTED`가 아닌 앨범 폴더를 모두 다시 처리한다. 빠진 파일을 채웠을 때도, 장애로 멈췄을 때도 이렇게 한다. 이미 등록된 배치는 앨범 목록을 다시 읽지 않는다.
 - `ingest` 버킷의 파일은 올라온 지 30일 뒤 MinIO가 지운다(`ingest.retention-days`).

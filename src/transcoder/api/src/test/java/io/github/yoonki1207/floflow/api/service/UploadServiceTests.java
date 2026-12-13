@@ -56,7 +56,7 @@ class UploadServiceTests {
 
     /** A file a distributor uploaded to storage itself, as the ingest of a batch hands it over. */
     private static final DeliveredFile IN_BUCKET = new DeliveredFile.InBucket(
-            "drop-bucket", "distributor/batch/album/resources/01.flac", "01.flac", 4_096);
+            "drop-bucket", "distributor/batch/album/resources/01.flac", "01.flac", 4_096, "\"track-etag\"");
 
     // Stand-ins that record calls instead of talking to real storage or a database. The
     // transaction manager stand-in lets the test see where a transaction begins and commits.
@@ -164,6 +164,7 @@ class UploadServiceTests {
         verify(s3Client).getObjectAsBytes(read.capture());
         assertThat(read.getValue().bucket()).isEqualTo("drop-bucket");
         assertThat(read.getValue().key()).isEqualTo("distributor/batch/album/resources/01.flac");
+        assertThat(read.getValue().ifMatch()).isEqualTo("\"track-etag\"");
         // 12 bytes, however large the file is.
         assertThat(read.getValue().range()).isEqualTo("bytes=0-11");
     }
@@ -188,6 +189,7 @@ class UploadServiceTests {
         verify(s3Client).copyObject(copy.capture());
         assertThat(copy.getValue().sourceBucket()).isEqualTo("drop-bucket");
         assertThat(copy.getValue().sourceKey()).isEqualTo("distributor/batch/album/resources/01.flac");
+        assertThat(copy.getValue().copySourceIfMatch()).isEqualTo("\"track-etag\"");
         assertThat(copy.getValue().destinationBucket()).isEqualTo("test-bucket");
         assertThat(copy.getValue().destinationKey()).isEqualTo("originals/" + original.id() + ".flac");
         assertThat(original.filename()).isEqualTo("01.flac");
