@@ -35,9 +35,11 @@ const track: Track = {
     failureReason: null,
     createdAt,
     transcode: { id: 'job-1', status: 'SUCCEEDED', masterPlaylistKey: 'master.m3u8' },
+    playable: true,
   },
   playable: true,
 }
+const unavailable = { ...track, upload: { ...track.upload, playable: false }, playable: false }
 const release: Release = {
   id,
   distributorId: 'distributor-1',
@@ -104,7 +106,7 @@ test('uses the server playback decision even after successful conversion on a co
   renderPage(Response.json({
     ...release,
     cover: null,
-    tracks: [{ ...track, playable: false }],
+    tracks: [unavailable],
     validityPeriod: { startDateTime: '2026-03-01T09:00:00Z', endDateTime: '2026-11-01T09:00:00Z' },
   }))
   expect(await screen.findByText('커버 없음')).toBeTruthy()
@@ -126,7 +128,7 @@ test.each(['REJECTED', 'FAILED'])('a %s cover leaves the audio available', async
 
 test('polls while the cover or audio is pending, then stops after the worker rejects the audio', async () => {
   vi.useFakeTimers()
-  const pending = { ...track, upload: { ...track.upload, status: 'PENDING', transcode: null }, playable: false }
+  const pending = { ...unavailable, upload: { ...unavailable.upload, status: 'PENDING', transcode: null } }
   const rejected = { ...pending, upload: { ...pending.upload, status: 'REJECTED', failureReason: 'Not PCM.' } }
   const fetchRelease = renderPage(
     Response.json({ ...release, cover: { status: 'PENDING' } }),
@@ -165,7 +167,7 @@ test('shows a missing album separately from a request failure', async () => {
 
 test('retries an unavailable server and lets an operator refresh the finished release', async () => {
   renderPage(new Response(null, { status: 503 }), Response.json(release),
-    Response.json({ ...release, tracks: [{ ...track, playable: false }] }))
+    Response.json({ ...release, tracks: [unavailable] }))
   expect(await screen.findByText('앨범 정보를 불러오지 못했습니다.')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: '다시 시도' }))
   expect(await screen.findByText('재생 가능')).toBeTruthy()

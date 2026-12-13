@@ -19,6 +19,7 @@ export type Upload = {
   failureReason: string | null
   createdAt: string
   transcode: TranscodeJob | null
+  playable: boolean
 }
 
 /** A late verdict can still change a failed job, so keep manual refresh available. */

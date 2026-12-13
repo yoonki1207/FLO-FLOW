@@ -9,7 +9,7 @@ export default function AppLayout() {
   return (
     <>
       <header className="border-b border-slate-200">
-        <nav className="mx-auto flex max-w-4xl items-center gap-4 px-6 py-3 text-sm">
+        <nav className="mx-auto flex max-w-4xl flex-wrap items-center gap-4 px-6 py-3 text-sm whitespace-nowrap max-[380px]:gap-2 max-[380px]:px-4 max-[380px]:text-xs">
           <span className="mr-2 font-bold">FLO-FLOW</span>
           {/* end: only "/" itself counts as this menu's page, not every URL under it. */}
           <NavLink to="/" end className={menuClass}>

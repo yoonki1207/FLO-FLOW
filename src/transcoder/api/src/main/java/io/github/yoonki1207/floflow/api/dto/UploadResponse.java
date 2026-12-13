@@ -14,15 +14,16 @@ import java.util.UUID;
  * @param failureReason why the upload was rejected, or null unless the status is REJECTED
  * @param createdAt when the upload was stored
  * @param transcode the upload's newest transcode job, or null until the upload has one
+ * @param playable whether the upload can be streamed at the time of this read
  */
 public record UploadResponse(
         UUID id, String filename, long size, UploadStatus status, String failureReason, Instant createdAt,
-        TranscodeJobResponse transcode) {
+        TranscodeJobResponse transcode, boolean playable) {
 
     /**
      * @param latestJob the upload's newest transcode job, or null if it has none
      */
-    public static UploadResponse from(Upload upload, TranscodeJob latestJob) {
+    public static UploadResponse from(Upload upload, TranscodeJob latestJob, boolean playable) {
         return new UploadResponse(
                 upload.getId(),
                 upload.getOriginalFilename(),
@@ -30,7 +31,7 @@ public record UploadResponse(
                 upload.getStatus(),
                 upload.getFailureReason(),
                 upload.getCreatedAt(),
-                latestJob == null ? null : TranscodeJobResponse.from(latestJob));
+                latestJob == null ? null : TranscodeJobResponse.from(latestJob), playable);
     }
 
 }
