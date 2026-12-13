@@ -21,6 +21,16 @@ export type Upload = {
   transcode: TranscodeJob | null
 }
 
+/** A late verdict can still change a failed job, so keep manual refresh available. */
+export function isFinished(upload: Upload): boolean {
+  return (
+    upload.status === 'REJECTED' ||
+    upload.status === 'FAILED' ||
+    upload.transcode?.status === 'SUCCEEDED' ||
+    upload.transcode?.status === 'FAILED'
+  )
+}
+
 export async function fetchUploads(): Promise<Upload[]> {
   const response = await fetch('/api/v1/uploads')
   // fetch only throws when no response arrives at all, so an error status has to be turned

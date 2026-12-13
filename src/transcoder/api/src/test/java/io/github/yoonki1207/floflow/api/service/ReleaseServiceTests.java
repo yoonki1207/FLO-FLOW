@@ -32,13 +32,17 @@ import io.github.yoonki1207.floflow.api.dto.ReleaseDelivery.ValidityPeriod;
 import io.github.yoonki1207.floflow.api.dto.ReleaseResponse;
 import io.github.yoonki1207.floflow.api.dto.ReleaseResponse.TrackResponse;
 import io.github.yoonki1207.floflow.api.repository.DistributorRepository;
+import io.github.yoonki1207.floflow.api.repository.ReleaseCoverRepository;
 import io.github.yoonki1207.floflow.api.repository.ReleaseRepository;
 import io.github.yoonki1207.floflow.api.repository.TrackCreditRepository;
 import io.github.yoonki1207.floflow.api.repository.TrackRepository;
 import io.github.yoonki1207.floflow.api.repository.UploadRepository;
+import io.github.yoonki1207.floflow.common.CoverQueues;
+import io.github.yoonki1207.floflow.common.CoverRequest;
 import io.github.yoonki1207.floflow.common.UploadQueues;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
@@ -92,9 +96,12 @@ class ReleaseServiceTests {
     private final UploadService uploadService = new UploadService(
             s3Client, new S3Properties(null, null, null, null, "test-bucket"), uploadRepository,
             outbox, transcodeJobService, transaction);
+    private final ReleaseCoverRepository covers = mock(ReleaseCoverRepository.class);
+    private final CoverService coverService = new CoverService(
+            s3Client, new S3Properties(null, null, null, null, "test-bucket"), covers, outbox, Duration.ofMinutes(30));
     private final ReleaseService service = new ReleaseService(
             distributorRepository, releaseRepository, trackRepository, trackCreditRepository,
-            uploadRepository, uploadService, transcodeJobService, transaction);
+            uploadRepository, uploadService, transcodeJobService, coverService, transaction);
 
     @BeforeEach
     void theDistributorExistsAndSaveReturnsWhatItWasGiven() {
@@ -131,13 +138,13 @@ class ReleaseServiceTests {
         when(s3Client.getObjectAsBytes(any(GetObjectRequest.class))).thenReturn(ResponseBytes.fromByteArray(
                 GetObjectResponse.builder().build(), FLAC_CONTENT.getBytes(StandardCharsets.US_ASCII)));
 
-        List<UploadService.StoredOriginal> originals = service.checkAndStore(DISTRIBUTOR_ID,
+        ReleaseService.StoredFiles originals = service.checkAndStore(DISTRIBUTOR_ID,
                 delivery(recording(1, "a.flac"), recording(2, "b.flac")),
                 List.of(new DeliveredFile.InBucket("drop-bucket", "d/batch/album/resources/b.flac", "b.flac", 20),
                         new DeliveredFile.InBucket("drop-bucket", "d/batch/album/resources/a.flac", "a.flac", 10)));
 
         // One stored file per track, in the order of the tracks, not of the files.
-        assertThat(originals).extracting(UploadService.StoredOriginal::filename).containsExactly("a.flac", "b.flac");
+        assertThat(originals.tracks()).extracting(UploadService.StoredOriginal::filename).containsExactly("a.flac", "b.flac");
         // The storage copies each file; none is sent from here.
         verify(s3Client, times(2)).copyObject(any(CopyObjectRequest.class));
         verify(s3Client, never()).putObject(any(PutObjectRequest.class), any(RequestBody.class));
@@ -175,6 +182,56 @@ class ReleaseServiceTests {
         assertRefused(HttpStatus.BAD_REQUEST, "No soundRecordings item names the file extra.wav.",
                 delivery(recording(1, "a.wav")),
                 file("a.wav", WAV_CONTENT), file("extra.wav", WAV_CONTENT));
+    }
+
+    @Test
+    void checksTheCoverBeforeStoringAnything() {
+        MultipartFile audio = file("a.wav", WAV_CONTENT);
+        assertRefused(HttpStatus.BAD_REQUEST, "coverFileName names art.jpg, but no file with that name was sent.",
+                withCover("art.jpg"), audio);
+        assertRefused(HttpStatus.BAD_REQUEST, "coverFileName is required.", withCover(" "), audio);
+        assertRefused(HttpStatus.BAD_REQUEST, "More than one file is named art.png.", withCover("art.png"), audio,
+                file("art.png", "one"), file("art.png", "two"));
+        assertRefused(HttpStatus.BAD_REQUEST, "soundRecordings[0].fileName and coverFileName name the same file.",
+                withCover("a.wav"), audio);
+        assertRefused(HttpStatus.BAD_REQUEST, "The cover must be a .jpg, .jpeg or .png file.",
+                withCover("art.svg"), audio, file("art.svg", "<svg/>"));
+        assertRefused(HttpStatus.BAD_REQUEST, "The cover is empty or larger than 10 MiB.",
+                withCover("art.png"), audio, file("art.png", ""));
+        MultipartFile tooLarge = mock(MultipartFile.class);
+        when(tooLarge.getSize()).thenReturn(CoverRequest.MAX_BYTES + 1);
+        when(tooLarge.getOriginalFilename()).thenReturn("art.png");
+        assertRefused(HttpStatus.BAD_REQUEST, "The cover is empty or larger than 10 MiB.",
+                withCover("art.png"), audio, tooLarge);
+        assertRefused(HttpStatus.BAD_REQUEST, "No soundRecordings item names the file extra.png.",
+                withCover("art.jpg"), audio, file("art.jpg", "one"), file("extra.png", "two"));
+    }
+
+    @Test
+    void queuesTheCoverInTheSameTransactionAsTheAudioAndNormalizesItsKey() {
+        String jamo = Normalizer.normalize("사계.JPEG", Normalizer.Form.NFD);
+        ReleaseResponse response = service.deliver(DISTRIBUTOR_ID, withCover("사계.JPEG"),
+                List.of(file(jamo, "image"), file("a.wav", WAV_CONTENT)));
+
+        ArgumentCaptor<CoverRequest> request = ArgumentCaptor.forClass(CoverRequest.class);
+        InOrder order = inOrder(s3Client, transactionManager, releaseRepository, covers, outbox);
+        order.verify(s3Client, times(2)).putObject(any(PutObjectRequest.class), any(RequestBody.class));
+        order.verify(transactionManager).getTransaction(any());
+        order.verify(releaseRepository).save(any());
+        order.verify(covers).save(any());
+        order.verify(outbox).enqueue(eq(CoverQueues.REQUESTS), request.capture());
+        order.verify(outbox).enqueue(eq(UploadQueues.VALIDATION_REQUESTS), any());
+        order.verify(transactionManager).commit(any());
+        assertThat(request.getValue().originalKey()).isEqualTo("covers/originals/" + request.getValue().coverId() + ".jpg");
+        assertThat(response.tracks()).hasSize(1);
+        assertThat(response.cover().thumbnailUrl()).isNull();
+        assertThat(response.distributorName()).isEqualTo("Distributor A");
+    }
+
+    private static ReleaseDelivery withCover(String name) {
+        return new ReleaseDelivery("A-1001", "8800000000017", ReleaseType.SINGLE, "Spring Day", "Artist A",
+                "Spring Label", "Ballad", LocalDate.parse("2026-03-01"), null, null,
+                new ValidityPeriod(AVAILABLE_FROM, null), name, List.of(recording(1, "a.wav")));
     }
 
     @Test
@@ -262,7 +319,7 @@ class ReleaseServiceTests {
     void turnsADeliveryIntoRows() {
         ReleaseDelivery delivery = new ReleaseDelivery("A-1001", "8800000000017", ReleaseType.EP, "Spring Day",
                 "Artist A", "Spring Label", "Ballad", LocalDate.parse("2026-03-01"), LocalDate.parse("2020-05-05"),
-                "℗ 2026 Spring Label", new ValidityPeriod(AVAILABLE_FROM, AVAILABLE_UNTIL),
+                "℗ 2026 Spring Label", new ValidityPeriod(AVAILABLE_FROM, AVAILABLE_UNTIL), null,
                 List.of(new SoundRecording(2, 3, "KRA402600001", "Spring Day", "Inst.", "Artist B",
                         ParentalWarningType.EXPLICIT, true,
                         List.of(new Contributor(CreditRole.LYRICIST, "Kim"),
@@ -479,7 +536,7 @@ class ReleaseServiceTests {
 
     /** No file in storage, no row, no request, and no transaction even begun. */
     private void assertNothingStored() {
-        verifyNoInteractions(s3Client, outbox, transactionManager, trackRepository, trackCreditRepository);
+        verifyNoInteractions(s3Client, outbox, transactionManager, trackRepository, trackCreditRepository, covers);
         verify(releaseRepository, never()).save(any());
         verify(uploadRepository, never()).save(any());
     }
@@ -498,7 +555,7 @@ class ReleaseServiceTests {
     private static ReleaseDelivery delivery(String displayTitle, Instant endDateTime, SoundRecording... recordings) {
         return new ReleaseDelivery("A-1001", "8800000000017", ReleaseType.ALBUM, displayTitle, "Artist A",
                 "Spring Label", "Ballad", LocalDate.parse("2026-03-01"), null, "℗ 2026 Spring Label",
-                new ValidityPeriod(AVAILABLE_FROM, endDateTime), List.of(recordings));
+                new ValidityPeriod(AVAILABLE_FROM, endDateTime), null, List.of(recordings));
     }
 
     /** A track on disc 1 with a valid ISRC of its own. */

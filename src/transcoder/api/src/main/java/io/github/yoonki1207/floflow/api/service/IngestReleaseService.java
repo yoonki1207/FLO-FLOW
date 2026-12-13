@@ -8,7 +8,7 @@ import io.github.yoonki1207.floflow.api.dto.ReleaseDelivery;
 import io.github.yoonki1207.floflow.api.repository.IngestBatchReleaseRepository;
 import io.github.yoonki1207.floflow.api.repository.IngestBatchRepository;
 import io.github.yoonki1207.floflow.api.service.ReleaseService.Stored;
-import io.github.yoonki1207.floflow.api.service.UploadService.StoredOriginal;
+import io.github.yoonki1207.floflow.api.service.ReleaseService.StoredFiles;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -25,7 +25,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Takes in one release folder of an uploaded batch: reads its description, checks it like a
- * delivery sent over HTTP, copies its audio files to where originals are kept, and stores its
+ * delivery sent over HTTP, copies its media files to where originals are kept, and stores its
  * rows.
  */
 @Service
@@ -36,8 +36,8 @@ public class IngestReleaseService {
     /** The release's description, in the release's folder. The same JSON an HTTP delivery sends. */
     static final String DESCRIPTION_FILE = "release.json";
 
-    /** The folder below the release's folder that holds its audio files. */
-    static final String AUDIO_FOLDER = "resources/";
+    /** The folder below the release's folder that holds its tracks and optional cover. */
+    static final String RESOURCES_FOLDER = "resources/";
 
     /** Shown to the distributor. The real cause is in this app's log. */
     static final String FAILED_REASON =
@@ -109,16 +109,15 @@ public class IngestReleaseService {
         String folder = IngestBatchService.folderOf(batch) + release.getFolder() + "/";
         try {
             ReleaseDelivery delivery = readDescription(folder);
-            List<DeliveredFile.InBucket> files = bucket.files(folder + AUDIO_FOLDER);
+            List<DeliveredFile.InBucket> files = bucket.files(folder + RESOURCES_FOLDER);
             for (DeliveredFile.InBucket file : files) {
-                // An empty file has no first bytes to check, and no audio either.
                 if (file.size() == 0 || file.size() > maxFileSize.toBytes()) {
                     throw refused("File " + file.name() + " is empty or larger than "
                             + maxFileSize.toMegabytes() + " MB.");
                 }
             }
             // The same checks an HTTP delivery gets, then one copy per file inside the storage.
-            List<StoredOriginal> originals = releaseService.checkAndStore(batch.getDistributorId(), delivery, files);
+            StoredFiles originals = releaseService.checkAndStore(batch.getDistributorId(), delivery, files);
 
             // The release's rows and this folder's new status are saved together or not at all.
             // With only the rows saved, the request would come again, find the release already

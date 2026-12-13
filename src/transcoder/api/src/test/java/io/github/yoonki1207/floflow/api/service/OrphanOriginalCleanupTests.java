@@ -14,13 +14,22 @@ class OrphanOriginalCleanupTests {
     void readsTheUploadIdFromAKeyThisAppWrote() {
         UUID id = UUID.randomUUID();
 
-        assertThat(OrphanOriginalCleanup.uploadIdOf("originals/" + id + ".flac")).contains(id);
+        assertThat(OrphanOriginalCleanup.ownerIdOf("originals/" + id + ".flac", "originals/")).contains(id);
+    }
+
+    @Test
+    void recognizesOnlyTheTwoGeneratedVariants() {
+        UUID id = UUID.randomUUID();
+        String prefix = "covers/processed/";
+        assertThat(OrphanOriginalCleanup.ownerIdOf(prefix + id + "/150.webp", prefix)).contains(id);
+        assertThat(OrphanOriginalCleanup.ownerIdOf(prefix + id + "/500.webp", prefix)).contains(id);
+        assertThat(OrphanOriginalCleanup.ownerIdOf(prefix + id + "/other.webp", prefix)).isEmpty();
     }
 
     @Test
     void findsNoIdInAKeyThisAppDidNotWrite() {
-        assertThat(OrphanOriginalCleanup.uploadIdOf("originals/not-an-upload.wav")).isEmpty();
-        assertThat(OrphanOriginalCleanup.uploadIdOf("originals/" + UUID.randomUUID())).isEmpty();
+        assertThat(OrphanOriginalCleanup.ownerIdOf("originals/not-an-upload.wav", "originals/")).isEmpty();
+        assertThat(OrphanOriginalCleanup.ownerIdOf("originals/" + UUID.randomUUID(), "originals/")).isEmpty();
     }
 
 }

@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router'
-import { fetchUpload, type Upload } from '../api/uploads.ts'
+import { fetchUpload, isFinished, type Upload } from '../api/uploads.ts'
 import { button, primaryButton } from '../components/button.ts'
 import { formatBytes } from '../format.ts'
 
@@ -12,19 +12,6 @@ type Step = {
   /** The status value the api gave, shown next to the label. */
   tag?: string
   detail?: string
-}
-
-/**
- * Whether the upload has stopped moving on its own. FAILED can still change when a late
- * verdict or result arrives, which the refresh button picks up.
- */
-function isFinished(upload: Upload): boolean {
-  return (
-    upload.status === 'REJECTED' ||
-    upload.status === 'FAILED' ||
-    upload.transcode?.status === 'SUCCEEDED' ||
-    upload.transcode?.status === 'FAILED'
-  )
 }
 
 function checkState(upload: Upload): StepState {

@@ -1,8 +1,8 @@
 # transcoder
 
-오디오 파일을 받아 큐를 거쳐 FFmpeg로 변환하고 S3에 저장하는 파이프라인. 업로드, 검증, HLS 변환과 저장, 변환 결과 기록과 조회, 유통사의 앨범 전달 수신(HTTP 요청, 그리고 유통사가 S3에 직접 올린 배치)까지 구현했다.
+유통사가 보낸 앨범의 음원과 커버를 각각 HLS와 WebP로 변환하는 파이프라인이다. HTTP로 앨범 한 장을 보내거나 S3에 여러 앨범을 배치로 올릴 수 있다.
 
-Java 21, Spring Boot 4.2, RabbitMQ 4, MySQL 8.4, MinIO(S3), FFmpeg, Prometheus, Grafana. AWS 배포: EKS Auto Mode, RDS, S3, SQS, ECR, Terraform
+Java 21, Spring Boot 4.2, RabbitMQ 4, MySQL 8.4, MinIO(S3), FFmpeg, cwebp, Prometheus, Grafana. AWS 배포: EKS Auto Mode, RDS, S3, SQS, ECR, Terraform
 
 ## 구조
 
@@ -13,15 +13,17 @@ client → api → S3        원본 저장
 api ← RabbitMQ ← worker  검증 결과
 api → RabbitMQ  변환 요청 (통과한 업로드) → transcode-worker (S3에서 읽어 HLS로 변환해 S3에 저장)
 api ← RabbitMQ ← transcode-worker  변환 결과 (실패는 DLQ로)
+api → RabbitMQ  cover.requests → worker (이미지 검사 후 cwebp로 두 크기 변환 → S3)
+api ← RabbitMQ  cover.results  ← worker
 
 유통사 → S3 (ingest 버킷)           배치를 직접 올린다. 음원은 api를 거치지 않는다
 api ← RabbitMQ ← S3                 배치의 신호 파일이 올라왔다는 버킷 알림
 api → RabbitMQ → api                앨범 하나를 받아들이라는 요청 (자기 큐로 보내 자기 리스너가 처리)
-api → S3                            음원을 originals/로 복사(S3 안에서), 결과 파일 Ack.json 쓰기
+api → S3                            음원과 커버를 S3 안에서 복사하고 접수 결과 Ack.json 쓰기
 ```
 
 - `api` (8080): HTTP API. MySQL은 api만 읽고 쓴다.
-- `worker` (8081): 큐에서 받은 파일을 FFmpeg 도구로 처리한다. DB에 접근하지 않는다.
+- `worker` (8081)는 ffprobe로 음원을 검사하고 별도의 큐에서 커버를 받아 cwebp로 변환한다. DB에 접근하지 않는다.
 - `transcode-worker` (8082): 큐에서 받은 변환 요청대로 원본을 FFmpeg로 AAC(64/128/256kbps) HLS로 변환해 S3에 저장한다. DB에 접근하지 않는다.
 - `common`: 큐 이름과 메시지 타입.
 
@@ -34,13 +36,14 @@ api → S3                            음원을 originals/로 복사(S3 안에�
 - [x] AAC 변환 (64/128/256kbps)과 HLS 세그먼트, S3 저장 (transcode-worker)
 - [x] 변환 결과 기록과 조회 (api)
 - [x] 유통사의 앨범 전달 수신 (앨범 정보 JSON + 곡별 음원을 요청 하나로)과 곡별 재생 가능 여부 조회
+- [x] 앨범별 선택 커버 1장 처리, WebP 조회 및 백오피스 앨범 상세 화면
 - [x] 유통사가 S3에 올린 배치 수신 (버킷 알림, S3 안에서 복사, 결과 파일, 유통사별 계정, 30일 뒤 자동 삭제)
 - [x] 지표 수집과 대시보드 (Prometheus, Grafana)
 - [x] AWS 배포 (EKS, Terraform). 지표 수집은 아직 로컬에만 있다
 
 ## 실행
 
-필요: Java 21, Docker, FFmpeg(`ffmpeg`, `ffprobe`가 PATH에 있어야 한다)
+Java 21과 Docker가 필요하다. `ffmpeg`, `ffprobe`, `cwebp`를 PATH에 설치한다. macOS에서는 `brew install ffmpeg webp`로 설치할 수 있다.
 
 이 폴더에서 실행한다.
 
@@ -71,7 +74,7 @@ samples/ingest/deliver.sh   # 견본 유통사 2곳을 등록하고 견본 전�
 curl localhost:8080/api/v1/releases/<id>
 ```
 
-직접 보낼 때는 유통사를 등록하고, 받은 id로 앨범 정보(`metadata` 조각)와 음원(`files` 조각)을 함께 보낸다. `metadata` 조각에는 `type=application/json`을 붙여야 한다. 형식은 `samples/ingest/album.json`을 참고한다.
+직접 보낼 때는 유통사를 등록하고, 받은 id로 앨범 정보(`metadata` 조각)와 음원, 선택한 커버(각각 `files` 조각)를 함께 보낸다. `metadata` 조각에는 `type=application/json`을 붙여야 한다. 형식은 [album.json](samples/ingest/album.json)을 참고한다.
 
 ```sh
 curl -H 'Content-Type: application/json' \
@@ -81,9 +84,29 @@ curl -F 'metadata=@release.json;type=application/json' -F files=@01.wav -F files
   localhost:8080/api/v1/distributors/<유통사 id>/releases
 ```
 
-곡마다 위 업로드와 같은 검증과 변환을 거친다. `tracks[].playable`은 저장하지 않고 조회할 때 계산한다: 지금이 앨범의 공개 기간(`validityPeriod`) 안이고, 유통사의 계약 기간 안이고, 그 곡의 변환이 `SUCCEEDED`일 때 `true`다.
+곡마다 위 업로드와 같은 검증과 변환을 거친다. 앨범을 조회하는 시점이 공개 기간(`validityPeriod`)과 유통사 계약 기간 안이고 곡의 최신 변환이 `SUCCEEDED`일 때 `tracks[].playable`이 `true`다.
 
-배치 전달 (유통사가 앨범 여러 장을 S3에 직접 올린다):
+### 앨범 커버
+
+앨범 정보에 `"coverFileName": "cover.png"`를 추가한다. HTTP는 위 명령에 `-F files=@cover.png`를 추가하고, S3 배치는 앨범 폴더의 `resources/cover.png`에 올린다. 커버가 없으면 필드와 파일을 모두 생략한다.
+
+| 단계 | 정책과 결과 |
+| --- | --- |
+| 접수 | 파일 이름은 음원과 중복할 수 없다. 누락, 중복, 미지정 파일, 빈 파일, 10 MiB 초과 또는 지원하지 않는 확장자는 HTTP 400 또는 해당 폴더 `REJECTED`로 처리한다. |
+| 저장 | 커버 원본은 `covers/originals/{coverId}.jpg` 또는 `.png`에 저장한다. 앨범과 커버 행, 음원 및 커버의 outbox 요청은 하나의 트랜잭션에 기록한다. 행 없이 남은 원본은 기본 7일의 유예 기간 후 정리한다. |
+| 검사 | 워커는 JPEG(`.jpg`, `.jpeg`)와 PNG(`.png`)의 실제 형식, 정사각형 여부 및 최대 4096×4096 픽셀을 검사한다. 손상된 파일이나 규격 위반은 커버만 `REJECTED`가 된다. |
+| 변환 | 메타데이터를 제거하고 품질 85로 한 변이 최대 150px, 500px인 WebP 두 개를 만든다. 작은 원본은 확대하지 않는다. `covers/processed/{coverId}/{size}.webp`에 두 장이 모두 저장되면 `SUCCEEDED`를 보낸다. |
+| 복구 | 워커 오류는 1·2·4·8·16초 간격으로 재시도한다. 모두 실패하면 API가 `cover.requests.dlq`에서 요청을 받아 `FAILED`로 기록한다. 재전달된 요청은 같은 키에 쓰고, API는 `PENDING` 상태만 변경한다. |
+| 시간 초과 | 결과 저장이 반복해서 실패하면 메시지가 `cover.results.dlq`에 남는다. API는 기본 1분마다 접수 후 30분을 넘긴 `PENDING` 커버를 `FAILED`로 바꾼다. 기준은 `cover.pending.deadline`으로 조정한다. |
+| 정리 | 중간에 저장된 WebP는 처리 중이거나 성공한 커버에 속하면 보존한다. 실패나 거절로 남은 WebP와 주인 없는 파일은 저장 후 기본 7일이 지나면 정리한다. |
+
+`GET /api/v1/releases/{id}`는 `distributorName`과 `cover`를 포함한다. 커버가 없는 앨범은 `cover: null`이다. 처리 중이면 `status`가 `PENDING`이고 성공 후에만 `thumbnailUrl`과 `mediumUrl`이 생긴다. 거절이나 실패 사유는 `failureReason`으로 확인한다.
+
+`GET /api/v1/releases/{id}/cover?size=150`과 `?size=500`은 API가 비공개 버킷에서 읽은 WebP를 반환한다. 다른 크기는 400, 제공할 커버가 없으면 404다. 원본 다운로드와 별도 인증은 제공하지 않는다.
+
+백오피스의 `/releases/{id}`에서 아티스트와 커버, 발매 정보, 수록곡, 권리 기간을 확인한다. 접수가 끝난 배치도 변환은 진행 중일 수 있어 상세 화면은 처리할 항목이 남아 있는 동안 3초마다 갱신한다. 곡을 펼치면 크레딧과 원본 업로드 상세 링크가 나온다.
+
+### 배치 전달
 
 ```sh
 samples/ingest/drop.sh   # 견본 유통사를 등록하고 계정을 만든 뒤, 그 계정으로 견본 배치를 올린다
@@ -97,12 +120,13 @@ curl localhost:8080/api/v1/ingest-batches/<id>
 <유통사 id>/<배치 id>/
 ├── <앨범 폴더>/release.json
 ├── <앨범 폴더>/resources/<release.json의 fileName이 가리키는 음원>
+├── <앨범 폴더>/resources/<선택 항목인 coverFileName이 가리키는 커버>
 ├── BatchComplete.json    맨 마지막에 올린다: {"releases": ["<앨범 폴더>", ...]}
 └── Ack.json              api가 쓴다: 앨범 폴더별 ACCEPTED / REJECTED / FAILED 와 이유
 ```
 
 - api는 `BatchComplete.json`이 올라와야 배치를 처리한다. MinIO가 그 파일이 생긴 것을 RabbitMQ로 알린다.
-- 음원은 MinIO가 `transcoder` 버킷의 `originals/`로 복사한다. 그다음은 HTTP 전달과 같다(검증, 변환, `GET /releases/<id>`).
+- MinIO가 음원은 `transcoder` 버킷의 `originals/`로, 커버는 `covers/originals/`로 복사한다. 그다음 검증, 변환, 조회는 HTTP 전달과 같다.
 - `Ack.json`은 접수 결과만 담는다. `REJECTED`는 유통사가 고칠 것(파일 없음, JSON 오류, 이미 보낸 앨범), `FAILED`는 서버 쪽 장애다.
 - `BatchComplete.json`을 다시 올리면 `ACCEPTED`가 아닌 앨범 폴더를 모두 다시 처리한다. 빠진 파일을 채웠을 때도, 장애로 멈췄을 때도 이렇게 한다. 이미 등록된 배치는 앨범 목록을 다시 읽지 않는다.
 - `ingest` 버킷의 파일은 올라온 지 30일 뒤 MinIO가 지운다(`ingest.retention-days`).

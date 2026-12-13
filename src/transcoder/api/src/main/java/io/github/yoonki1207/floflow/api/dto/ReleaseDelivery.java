@@ -7,7 +7,7 @@ import java.time.LocalDate;
 import java.util.List;
 
 /**
- * One release as a distributor delivers it: the release itself and its tracks, without the audio
+ * One release as a distributor delivers it: the release itself and its tracks, without the media
  * files. The names follow DDEX ERN terms. The JSON a distributor sends is read straight into
  * this record, and it is the only input the storing code takes, so another format can be
  * accepted later by building this same record from it.
@@ -24,6 +24,7 @@ import java.util.List;
  * @param originalReleaseDate optional: when the release first came out, for a re-release
  * @param pLine optional: who owns the recording rights, such as "℗ 2026 Label"
  * @param validityPeriod the period the release may be streamed
+ * @param coverFileName optional: the name of the one image sent with this release
  * @param soundRecordings the tracks, at least one
  */
 public record ReleaseDelivery(
@@ -38,6 +39,7 @@ public record ReleaseDelivery(
         LocalDate originalReleaseDate,
         String pLine,
         ValidityPeriod validityPeriod,
+        String coverFileName,
         List<SoundRecording> soundRecordings) {
 
     /**

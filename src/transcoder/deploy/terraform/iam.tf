@@ -22,11 +22,12 @@ locals {
         resources = [aws_sqs_queue.ingest_events.arn]
       },
     ]
-    # Reads an original to check it. ListBucket makes a missing file an error that says so
+    # Checks originals and writes resized covers. ListBucket makes a missing file an error that says so
     # ("NoSuchKey") instead of "access denied".
     worker = [
       { actions = ["s3:ListBucket"], resources = [local.media] },
-      { actions = ["s3:GetObject"], resources = ["${local.media}/originals/*"] },
+      { actions = ["s3:GetObject"], resources = ["${local.media}/originals/*", "${local.media}/covers/originals/*"] },
+      { actions = ["s3:PutObject"], resources = ["${local.media}/covers/processed/*"] },
     ]
     # Reads an original and writes its HLS renditions.
     transcode-worker = [

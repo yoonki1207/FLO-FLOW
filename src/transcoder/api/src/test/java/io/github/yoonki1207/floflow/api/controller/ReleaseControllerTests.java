@@ -120,7 +120,7 @@ class ReleaseControllerTests {
         assertThat(delivery.getValue()).isEqualTo(new ReleaseDelivery(
                 "A-1001", "8800000000017", ReleaseType.SINGLE, "봄날", "가수A", "봄레이블", "Ballad",
                 LocalDate.of(2026, 3, 1), null, "℗ 2026 봄레이블",
-                new ValidityPeriod(Instant.parse("2026-03-01T09:00:00Z"), null),
+                new ValidityPeriod(Instant.parse("2026-03-01T09:00:00Z"), null), null,
                 List.of(
                         new SoundRecording(1, 1, "KRA402600001", "봄날", null, "가수A",
                                 ParentalWarningType.NOT_EXPLICIT, true,
@@ -214,6 +214,8 @@ class ReleaseControllerTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").value(release.id().toString()))
                 .andExpect(jsonPath("$.distributorId").value(DISTRIBUTOR_ID.toString()))
+                .andExpect(jsonPath("$.distributorName").value("Distributor A"))
+                .andExpect(jsonPath("$.cover").isEmpty())
                 .andExpect(jsonPath("$.distributorReleaseId").value("A-1001"))
                 .andExpect(jsonPath("$.icpn").value("8800000000017"))
                 .andExpect(jsonPath("$.releaseType").value("SINGLE"))
@@ -264,9 +266,9 @@ class ReleaseControllerTests {
                 "가수A", ParentalWarningType.NOT_EXPLICIT, false, List.of(),
                 new UploadResponse(secondUpload, "02-bomnal-inst.wav", 10, UploadStatus.REJECTED, "Not PCM.", createdAt, null),
                 false);
-        return new ReleaseResponse(UUID.randomUUID(), DISTRIBUTOR_ID, "A-1001", "8800000000017", ReleaseType.SINGLE,
+        return new ReleaseResponse(UUID.randomUUID(), DISTRIBUTOR_ID, "Distributor A", "A-1001", "8800000000017", ReleaseType.SINGLE,
                 "봄날", "가수A", "봄레이블", "Ballad", LocalDate.of(2026, 3, 1), null, "℗ 2026 봄레이블",
-                new ValidityPeriod(Instant.parse("2026-03-01T09:00:00Z"), null), createdAt, List.of(first, second));
+                new ValidityPeriod(Instant.parse("2026-03-01T09:00:00Z"), null), createdAt, null, List.of(first, second));
     }
 
     /** The metadata part as a client must send it: JSON, and labelled as JSON. */

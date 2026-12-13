@@ -5,7 +5,10 @@ import { expect, test, vi } from 'vitest'
 import { fetchUpload, type Upload } from '../api/uploads.ts'
 import UploadDetailPage from './UploadDetailPage.tsx'
 
-vi.mock('../api/uploads.ts')
+vi.mock(import('../api/uploads.ts'), async (original) => ({
+  ...await original(),
+  fetchUpload: vi.fn(),
+}))
 
 const pending: Upload = {
   id: '625f97c7-ffa3-4569-9251-7e573c16a80e',

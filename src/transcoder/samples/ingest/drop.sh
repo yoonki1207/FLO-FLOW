@@ -16,7 +16,7 @@
 # that account:
 #
 #   1. Uploads a batch of two release folders, and the signal file last:
-#        album/            album.json and its three audio files
+#        album/            album.json, its three audio files and cover.png
 #        one-file-short/   single-missing-file.json without its second audio file
 #   2. Tries to upload into another distributor's folder. The storage refuses.
 #   3. Waits until the api has finished the batch, and prints the result file the api wrote into
@@ -27,7 +27,7 @@
 # Locally the files go through the mc client inside the MinIO container, so nothing else has to
 # be installed. On AWS they go through the AWS CLI, signed in with the distributor's own key. Each
 # run registers a new distributor and names the batch by the time, so it can be repeated. The
-# audio is made in a temporary folder that is removed at the end.
+# audio and cover are made in a temporary folder that is removed at the end.
 set -euo pipefail
 
 API="${API:-http://localhost:8080}"
@@ -43,15 +43,7 @@ fi
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-# Makes a 3-second tone under the given file name, as in deliver.sh: WAV or FLAC by the
-# extension, and ADPCM audio, which the worker rejects, for a name with "adpcm" in it.
-make_audio() {
-  if [[ "$1" == *adpcm* ]]; then
-    ffmpeg -nostdin -v error -y -f lavfi -i "sine=frequency=440:duration=3" -c:a adpcm_ms "$WORK/$1"
-  else
-    ffmpeg -nostdin -v error -y -f lavfi -i "sine=frequency=440:duration=3" "$WORK/$1"
-  fi
-}
+source "$HERE/sample-media.sh"
 
 # Runs mc inside the MinIO container as the distributor: MC_HOST_dist makes "dist" a name for
 # the storage that signs in with the distributor's own keys, not with the root account.
@@ -91,17 +83,17 @@ upload() {
 }
 
 # upload_release <folder> <metadata file> [file name to leave out]
-# Uploads the metadata file as the folder's release.json and one audio file per fileName in it.
+# Uploads the metadata as release.json and the audio and optional cover under resources/.
 upload_release() {
   local folder="$1" metadata="$HERE/$2" left_out="${3:-}"
   upload "$metadata" "$folder/release.json"
   local name
   while IFS= read -r name; do
     if [[ "$name" != "$left_out" ]]; then
-      make_audio "$name"
+      make_resource "$name"
       upload "$WORK/$name" "$folder/resources/$name"
     fi
-  done < <(jq -r '.soundRecordings[].fileName' "$metadata")
+  done < <(jq -r '.soundRecordings[].fileName, (.coverFileName // empty)' "$metadata")
 }
 
 # The batch as the api lists it: "<status> <accepted> <rejected>", or nothing before it is known.
@@ -162,7 +154,7 @@ echo "2. The storage refused an upload into another distributor's folder"
 echo "3. The api finished the batch:"
 wait_for "DONE 1 1"
 
-make_audio missing-02.wav
+make_resource missing-02.wav
 upload "$WORK/missing-02.wav" one-file-short/resources/missing-02.wav
 upload "$WORK/BatchComplete.json" BatchComplete.json
 echo "4. After the missing file and the signal file were uploaded again:"
@@ -170,14 +162,17 @@ wait_for "DONE 2 0"
 
 echo
 if [[ "$STORAGE" == aws ]]; then
-  echo "The batch on the admin screen: $API/ingest-batches"
+  ADMIN="$API"
 else
-  echo "The batch on the admin screen (cd src/frontend && npm run dev): http://localhost:5173/ingest-batches"
+  ADMIN=http://localhost:5173
+  echo "Start the admin screen with cd src/frontend && npm run dev"
 fi
-echo "The worker and the transcode-worker need a few seconds. Then see each track of the album with:"
 ALBUM="$(curl -sS "$API/api/v1/ingest-batches" |
   jq -r --arg distributor "$DISTRIBUTOR" --arg batch "$BATCH" \
     '.[] | select(.distributorId == $distributor and .batchId == $batch) | .id' |
   xargs -I{} curl -sS "$API/api/v1/ingest-batches/{}" |
   jq -r '.releases[] | select(.folder == "album") | .releaseId')"
-echo "  curl -s $API/api/v1/releases/$ALBUM | jq -c '.tracks[] | {title: .displayTitle, upload: .upload.status, reason: .upload.failureReason, transcode: .upload.transcode.status, playable}'"
+echo "Batches: $ADMIN/ingest-batches"
+echo "Album:   $ADMIN/releases/$ALBUM"
+echo "The workers need a few seconds. Then see the cover and tracks with:"
+echo "  curl -s $API/api/v1/releases/$ALBUM | jq -c '.cover, (.tracks[] | {title: .displayTitle, upload: .upload.status, reason: .upload.failureReason, transcode: .upload.transcode.status, playable})'"

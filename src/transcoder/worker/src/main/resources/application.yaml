@@ -7,13 +7,18 @@ spring:
     port: ${RABBITMQ_PORT:5672}
     username: ${RABBITMQ_USERNAME:transcoder}
     password: ${RABBITMQ_PASSWORD:transcoder-local}
+    # Cover requests are acknowledged only after the result reaches a queue.
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
     listener:
       simple:
         retry:
           # A request that fails is tried again 5 more times, waiting 1, 2, 4, 8, then 16 seconds
           # in between, so a storage outage of up to about 30 seconds does not fail the upload.
           # After the last attempt the request is rejected and goes to its dead-letter queue,
-          # where the api marks the upload FAILED.
+          # where the api marks the upload or cover FAILED.
           enabled: true
           max-retries: 5
           initial-interval: 1s

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useParams } from 'react-router'
+import { Link, useParams } from 'react-router'
 import { fetchIngestBatch } from '../api/ingestBatches.ts'
 
 export default function IngestBatchDetailPage() {
@@ -27,22 +27,35 @@ export default function IngestBatchDetailPage() {
       </p>
       {/* Only a batch whose signal file could not be used has a reason of its own. */}
       {batch.reason && <p className="mb-4 text-sm text-red-600">{batch.reason}</p>}
-      <table className="w-full text-left text-sm">
-        <thead className="border-b">
+      <table className="w-full text-left text-sm [overflow-wrap:anywhere] max-sm:block">
+        <thead className="border-b max-sm:sr-only">
           <tr>
             <th className="py-2">앨범 폴더</th>
             <th>상태</th>
             <th>이유</th>
-            <th>릴리스 id</th>
+            <th>릴리스</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody className="max-sm:block">
           {batch.releases.map((release) => (
-            <tr key={release.folder} className="border-b">
-              <td className="py-2">{release.folder}</td>
-              <td>{release.status}</td>
-              <td>{release.reason ?? '-'}</td>
-              <td>{release.releaseId ?? '-'}</td>
+            <tr key={release.folder} className="border-b max-sm:grid max-sm:grid-cols-[1fr_auto] max-sm:gap-2 max-sm:py-3">
+              <td className="pr-2 sm:py-2">{release.folder}</td>
+              <td className="whitespace-nowrap sm:pr-2">{release.status}</td>
+              <td className={release.reason ? 'col-span-full sm:pr-2' : 'max-sm:hidden'}>{release.reason ?? '-'}</td>
+              <td className={release.releaseId ? 'col-span-full sm:py-2' : 'max-sm:hidden'}>
+                {release.status === 'ACCEPTED' && release.releaseId ? (
+                  <Link
+                    to={`/releases/${release.releaseId}`}
+                    aria-label={`${release.folder} 앨범 상세`}
+                    className="whitespace-nowrap text-indigo-600 hover:underline"
+                  >
+                    앨범 상세 →
+                    <span className="block whitespace-normal font-mono text-xs text-slate-500">
+                      {release.releaseId}
+                    </span>
+                  </Link>
+                ) : '-'}
+              </td>
             </tr>
           ))}
         </tbody>

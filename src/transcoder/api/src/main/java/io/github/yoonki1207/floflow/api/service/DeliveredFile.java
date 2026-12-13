@@ -1,11 +1,16 @@
 package io.github.yoonki1207.floflow.api.service;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import org.springframework.web.multipart.MultipartFile;
+import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.CopyObjectRequest;
+import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 
 /**
- * One audio file of a delivery, wherever it arrived. Both kinds get the same checks and end up
- * stored the same way; only how their bytes are reached differs, and {@link UploadService} is the
- * one place that tells them apart.
+ * One audio file or album cover, either sent over HTTP or uploaded to the ingest bucket.
  */
 public sealed interface DeliveredFile {
 
@@ -14,6 +19,28 @@ public sealed interface DeliveredFile {
 
     /** The file size in bytes. */
     long size();
+
+    /** Store an original under a server-generated key without buffering the whole file. */
+    default void store(S3Client s3Client, String bucket, String key) {
+        switch (this) {
+            case DeliveredFile.Sent sent -> {
+                PutObjectRequest request = PutObjectRequest.builder().bucket(bucket).key(key).build();
+                try (InputStream in = sent.part().getInputStream()) {
+                    // Streams the file, so even a 1 GB upload is never held in memory.
+                    s3Client.putObject(request, RequestBody.fromInputStream(in, sent.size()));
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            }
+            // The storage copies the file itself, so its bytes never pass through this app.
+            case DeliveredFile.InBucket dropped -> s3Client.copyObject(CopyObjectRequest.builder()
+                    .sourceBucket(dropped.bucket())
+                    .sourceKey(dropped.key())
+                    .destinationBucket(bucket)
+                    .destinationKey(key)
+                    .build());
+        }
+    }
 
     /** A file that came as a part of an HTTP request. */
     record Sent(MultipartFile part) implements DeliveredFile {

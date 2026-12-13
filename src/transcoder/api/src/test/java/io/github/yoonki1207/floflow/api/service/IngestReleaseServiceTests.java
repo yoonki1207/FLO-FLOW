@@ -75,14 +75,14 @@ class IngestReleaseServiceTests {
 
     @Test
     void takesInAFolderThatWaits() {
-        List<StoredOriginal> originals = List.of(
-                new StoredOriginal(UUID.randomUUID(), "01.flac", AudioFormat.FLAC, 4_096));
+        ReleaseService.StoredFiles originals = new ReleaseService.StoredFiles(List.of(
+                new StoredOriginal(UUID.randomUUID(), "01.flac", AudioFormat.FLAC, 4_096)), null);
         Release release = mock(Release.class);
         UUID releaseId = UUID.randomUUID();
         when(release.getId()).thenReturn(releaseId);
         when(releaseService.checkAndStore(eq(DISTRIBUTOR_ID), any(), eq(List.of(AUDIO)))).thenReturn(originals);
         when(releaseService.record(eq(DISTRIBUTOR_ID), any(), eq(originals)))
-                .thenReturn(new ReleaseService.Stored(release, List.of(), List.of(), List.of()));
+                .thenReturn(new ReleaseService.Stored(release, List.of(), List.of(), List.of(), null));
 
         service.process(folder.getId());
 
@@ -101,9 +101,9 @@ class IngestReleaseServiceTests {
 
     @Test
     void savesTheReleaseAndTheFoldersStatusInOneTransactionAfterStoringTheFiles() {
-        when(releaseService.checkAndStore(any(), any(), any())).thenReturn(List.of());
+        when(releaseService.checkAndStore(any(), any(), any())).thenReturn(new ReleaseService.StoredFiles(List.of(), null));
         when(releaseService.record(any(), any(), any()))
-                .thenReturn(new ReleaseService.Stored(mock(Release.class), List.of(), List.of(), List.of()));
+                .thenReturn(new ReleaseService.Stored(mock(Release.class), List.of(), List.of(), List.of(), null));
 
         service.process(folder.getId());
 

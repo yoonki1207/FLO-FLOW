@@ -16,11 +16,13 @@ import java.util.UUID;
  * @param id the id the server gave this release
  * @param distributorId the distributor that delivered it
  * @param createdAt when the release was stored
+ * @param cover the cover and its processing status, or null for a delivery without artwork
  * @param tracks the tracks in playing order: by disc, then by place on the disc
  */
 public record ReleaseResponse(
         UUID id,
         UUID distributorId,
+        String distributorName,
         String distributorReleaseId,
         String icpn,
         ReleaseType releaseType,
@@ -33,6 +35,7 @@ public record ReleaseResponse(
         String pLine,
         ValidityPeriod validityPeriod,
         Instant createdAt,
+        CoverResponse cover,
         List<TrackResponse> tracks) {
 
     /**

@@ -2,7 +2,21 @@
 
 ## 개요
 
-- 음원을 제공하는 업체부터 음악을 듣는 고객까지의 파이프라인입니다. (고객 재생 화면은 아직 없습니다)
+유통사가 HTTP나 S3로 보낸 앨범을 받아 음원은 HLS로, 커버는 WebP로 변환합니다. 운영자는 백오피스에서 앨범별 접수 결과와 곡별 재생 가능 여부를 확인할 수 있습니다. 고객용 재생 화면은 아직 없습니다.
+
+### 샘플 앨범 ‘사계’
+
+<img src="src/transcoder/samples/ingest/cover-preview.webp" alt="사계 샘플 앨범의 사계절을 그린 커버" width="150" height="150" />
+
+위 이미지는 [견본 스크립트](src/transcoder/samples/ingest/sample-media.sh)가 생성한 768×768 PNG를 워커가 변환한 500×500 WebP입니다. [로컬에서 실행](#개발-모드)한 뒤 **배치 목록 → 배치 상세 → 앨범 상세**로 들어가면 커버와 아티스트, 트랙별 처리 결과를 함께 볼 수 있습니다.
+
+| 수록곡 | 음원 검사 | HLS 변환 | 재생 |
+| --- | --- | --- | --- |
+| 봄날 | 통과 | 완료 | 가능 |
+| 여름밤 | 통과 | 완료 | 가능 |
+| 가을비 (Inst.) | 거절 · WAV 안의 ADPCM 코덱 | 건너뜀 | 불가 |
+
+커버와 음원은 서로 다른 큐에서 처리합니다. 손상된 커버가 들어와도 정상 음원은 변환을 계속합니다. [커버 규격과 처리 상태](src/transcoder/README.md#앨범-커버)
 
 ## 목적
 
@@ -24,7 +38,7 @@ FLO-FLOW/
     ├── frontend/               웹 화면. transcoder api를 호출한다 (Vite 개발 서버 5173)
     └── transcoder/
         ├── api/                HTTP API (8080). 업로드와 전달을 받고, MySQL을 읽고 쓰는 유일한 앱
-        ├── worker/             업로드 검증 (8081). S3의 원본을 ffprobe로 검사한다
+        ├── worker/             음원 검사와 커버 변환 (8081). ffprobe, cwebp를 사용한다
         ├── transcode-worker/   변환 (8082). 원본을 AAC 64/128/256kbps HLS로 바꿔 S3에 저장한다
         ├── common/             앱끼리 공유하는 큐 이름과 메시지 타입
         ├── observability/      Prometheus 수집 설정, Grafana 데이터 소스와 대시보드
@@ -45,6 +59,7 @@ Database       MySQL 8.4
 Storage        MinIO RELEASE.2026-11 (S3 API)
                AWS SDK for Java 2.59
 Media          FFmpeg 9.0 (ffmpeg, ffprobe)
+               WebP (cwebp)
 Observability  Prometheus 3.16
                Grafana 13.3
                Micrometer 1.18
@@ -73,6 +88,7 @@ AWS            EKS 1.37 (Auto Mode), RDS (MySQL 8.4), S3, SQS, ECR
 | JDK               | 21                                | transcoder 앱 빌드와 실행. Gradle은 wrapper(`./gradlew`)가 받으므로 따로 설치하지 않는다 |
 | Docker            | Compose 포함                        | 로컬 인프라, Testcontainers 테스트                                          |
 | FFmpeg            | `ffmpeg`, `ffprobe`가 PATH에 있어야 한다 | worker, transcode-worker와 그 테스트                                     |
+| WebP 도구         | `cwebp`가 PATH에 있어야 한다 | 커버 변환과 worker 테스트. macOS는 `brew install webp` |
 | Node.js, npm      | 25                                | frontend                                                            |
 | curl, jq, openssl, uuidgen |                           | `samples/ingest/`의 견본 스크립트. AWS 배포에도 curl과 jq가 필요하다 |
 | AWS CLI, Terraform, kubectl, envsubst | Terraform 1.15 이상 | AWS 배포(`deploy/up.sh`, `deploy/down.sh`)만. 로컬 개발에는 필요 없다 |
@@ -158,6 +174,8 @@ AWS 배포에서는 `deploy/up.sh`가 이 값들을 쿠버네티스 ConfigMap으
     samples/ingest/drop.sh      # S3 배치 전달: 견본 유통사 등록, 계정 생성, ingest 버킷에 배치 업로드
    ```
 
+`drop.sh` 실행 후 [배치 목록](http://localhost:5173/ingest-batches)에서 해당 배치를 열고 `album` 행의 **앨범 상세**를 누른다. HTTP로 보낸 앨범은 `deliver.sh`가 출력한 `/releases/<id>` 경로를 웹 화면 주소 뒤에 붙여 연다. 곡명을 누르면 작사·작곡·편곡, 원본 파일과 거절 사유를 볼 수 있다.
+
 API 사용법과 상태 값은 [src/transcoder/README.md](src/transcoder/README.md)에 있다.
 
 접속 주소:
@@ -184,7 +202,7 @@ docker compose down -v   # 데이터까지 지운다
 테스트 (저장소 루트에서 한 줄씩 실행한다):
 
 ```sh
-cd src/transcoder && ./gradlew build   # 백엔드 빌드와 전체 테스트. Docker와 FFmpeg가 필요하다
+cd src/transcoder && ./gradlew build   # Docker, FFmpeg, cwebp 필요
 cd src/frontend && npm test -- --run   # 프론트엔드 테스트
 cd src/frontend && npm run lint        # 프론트엔드 린트
 ```
@@ -238,6 +256,7 @@ FFmpeg는 한 곡을 변환하는 동안 CPU 코어 하나를 거의 다 쓴다.
 
 ### 측정 방법과 범위
 
+- 아래 측정 조건은 음원 전용이다. 커버 전송과 이미지 변환 시간은 부하 테스트에 포함하지 않았다.
 - [부하 테스트 스크립트](src/transcoder/samples/ingest/load-test.sh)로 4분짜리 스테레오 노이즈 WAV(16비트, 44.1kHz, 약 42.3MB)를 복사해 배치를 만들었다. 표의 용량과 시간당 처리량은 스크립트 기준으로 24곡을 1GB로 계산했다.
 - S3에 업로드 완료 신호(`BatchComplete.json`)를 올린 뒤 스크립트가 전곡 변환 성공을 확인할 때까지 쟀다. 원본 업로드와 테스트 데이터 준비 시간은 제외했다. API 조회 간격은 1개 고정과 10GB 자동 확장에서 5초, 나머지는 2초였다.
 - 각 구성은 한 번씩 측정했다. 파드당 CPU 요청량(0.5 또는 1코어)과 노드 구성도 실험마다 달랐다. 100GB와 1TB, 여러 배치의 동시 수신, HTTP 동시 업로드는 측정하지 않았다.

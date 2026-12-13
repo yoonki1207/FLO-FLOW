@@ -47,7 +47,10 @@ test('shows what became of each release folder of the batch in the address', asy
   expect(fetchBatch).toHaveBeenCalledWith('/api/v1/ingest-batches/c0a5e9a6-6f0e-4bb5-9d0b-0d5e5c0f5a11')
   expect(screen.getByText('album')).toBeTruthy()
   expect(screen.getByText('ACCEPTED')).toBeTruthy()
+  const releaseLink = screen.getByRole('link', { name: /album 앨범 상세/ })
+  expect(releaseLink.getAttribute('href')).toBe('/releases/88bf5119-2a98-4f1a-afc1-4926defa0d31')
   expect(screen.getByText('88bf5119-2a98-4f1a-afc1-4926defa0d31')).toBeTruthy()
+  expect(screen.getAllByRole('link')).toHaveLength(1)
   expect(screen.getByText('REJECTED')).toBeTruthy()
   expect(
     screen.getByText('soundRecordings[1].fileName names missing-02.wav, but no file with that name was sent.'),
