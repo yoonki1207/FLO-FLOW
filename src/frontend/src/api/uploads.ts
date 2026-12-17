@@ -1,11 +1,11 @@
 // These types mirror the api's UploadResponse and TranscodeJobResponse records
 // (src/transcoder/api/.../dto). Change them together.
 
-export type UploadStatus = 'PENDING' | 'READY' | 'REJECTED' | 'FAILED'
+type UploadStatus = 'PENDING' | 'READY' | 'REJECTED' | 'FAILED'
 
-export type TranscodeJobStatus = 'QUEUED' | 'SUCCEEDED' | 'FAILED'
+type TranscodeJobStatus = 'QUEUED' | 'SUCCEEDED' | 'FAILED'
 
-export type TranscodeJob = {
+type TranscodeJob = {
   id: string
   status: TranscodeJobStatus
   masterPlaylistKey: string | null

@@ -1,9 +1,9 @@
 // These types mirror the api's IngestBatchSummaryResponse, IngestBatchResponse and
 // BatchAck.ReleaseResult records (src/transcoder/api/.../dto). Change them together.
 
-export type IngestBatchStatus = 'PROCESSING' | 'DONE' | 'REJECTED'
+type IngestBatchStatus = 'PROCESSING' | 'DONE' | 'REJECTED'
 
-export type IngestBatchReleaseStatus = 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'FAILED'
+type IngestBatchReleaseStatus = 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'FAILED'
 
 export type IngestBatchSummary = {
   id: string
@@ -20,7 +20,7 @@ export type IngestBatchSummary = {
   failed: number
 }
 
-export type IngestBatchRelease = {
+type IngestBatchRelease = {
   folder: string
   status: IngestBatchReleaseStatus
   releaseId: string | null
