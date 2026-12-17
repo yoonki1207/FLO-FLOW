@@ -150,7 +150,7 @@ public class UploadService {
     }
 
     private static UploadResponse response(Details details, TranscodeJob job, Instant now) {
-        boolean playable = ReleaseService.playable(details.release(), details.distributor(), job, now);
+        boolean playable = PlaybackPolicy.isPlayable(details.release(), details.distributor(), job, now);
         return UploadResponse.from(details.upload(), job, playable);
     }
 

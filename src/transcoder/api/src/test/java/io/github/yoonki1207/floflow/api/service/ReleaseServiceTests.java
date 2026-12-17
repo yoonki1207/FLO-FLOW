@@ -471,61 +471,6 @@ class ReleaseServiceTests {
                 });
     }
 
-    @Test
-    void aTrackIsPlayableFromTheStartOfItsPeriodUpToButNotAtItsEnd() {
-        Release release = release(AVAILABLE_FROM, AVAILABLE_UNTIL);
-        Distributor distributor = distributor(null);
-        TranscodeJob job = succeededJob(UUID.randomUUID());
-
-        assertThat(ReleaseService.playable(release, distributor, job, AVAILABLE_FROM.minusNanos(1))).isFalse();
-        assertThat(ReleaseService.playable(release, distributor, job, AVAILABLE_FROM)).isTrue();
-        assertThat(ReleaseService.playable(release, distributor, job, AVAILABLE_UNTIL.minusNanos(1))).isTrue();
-        assertThat(ReleaseService.playable(release, distributor, job, AVAILABLE_UNTIL)).isFalse();
-    }
-
-    @Test
-    void aPeriodWithNoEndDoesNotEnd() {
-        Release release = release(AVAILABLE_FROM, null);
-
-        assertThat(ReleaseService.playable(release, distributor(null), succeededJob(UUID.randomUUID()),
-                Instant.parse("2099-01-01T00:00:00Z"))).isTrue();
-    }
-
-    @Test
-    void aTrackIsPlayableOnlyWhileItsDistributorsContractHasNotEnded() {
-        Release release = release(AVAILABLE_FROM, null);
-        TranscodeJob job = succeededJob(UUID.randomUUID());
-        Instant now = Instant.parse("2026-06-01T00:00:00Z");
-
-        // No end date: the contract does not end.
-        assertThat(ReleaseService.playable(release, distributor(null), job, now)).isTrue();
-        assertThat(ReleaseService.playable(release, distributor(now.plusNanos(1)), job, now)).isTrue();
-        assertThat(ReleaseService.playable(release, distributor(now), job, now)).isFalse();
-        assertThat(ReleaseService.playable(release, distributor(now.minusSeconds(1)), job, now)).isFalse();
-    }
-
-    @Test
-    void aTrackIsPlayableOnlyOnceItsDistributorsContractHasStarted() {
-        Release release = release(AVAILABLE_FROM, null);
-        TranscodeJob job = succeededJob(UUID.randomUUID());
-        Instant now = Instant.parse("2026-06-01T00:00:00Z");
-
-        assertThat(ReleaseService.playable(release, distributor(now.plusNanos(1), null), job, now)).isFalse();
-        assertThat(ReleaseService.playable(release, distributor(now, null), job, now)).isTrue();
-    }
-
-    @Test
-    void aTrackIsPlayableOnlyOnceItsNewestTranscodeJobSucceeded() {
-        Release release = release(AVAILABLE_FROM, null);
-        Distributor distributor = distributor(null);
-        Instant now = Instant.parse("2026-06-01T00:00:00Z");
-        TranscodeJob queued = new TranscodeJob(UUID.randomUUID(), UUID.randomUUID(), now);
-
-        assertThat(ReleaseService.playable(release, distributor, null, now)).isFalse();
-        assertThat(ReleaseService.playable(release, distributor, queued, now)).isFalse();
-        assertThat(ReleaseService.playable(release, distributor, succeededJob(UUID.randomUUID()), now)).isTrue();
-    }
-
     /** A refused delivery must fail with the given status and reason, and must store nothing. */
     private void assertRefused(HttpStatus status, String reason, ReleaseDelivery delivery, MultipartFile... files) {
         assertThatThrownBy(() -> service.deliver(DISTRIBUTOR_ID, delivery, List.of(files)))
@@ -572,12 +517,8 @@ class ReleaseServiceTests {
     }
 
     private static Distributor distributor(Instant contractEndsAt) {
-        return distributor(Instant.parse("2026-01-01T00:00:00Z"), contractEndsAt);
-    }
-
-    private static Distributor distributor(Instant contractStartsAt, Instant contractEndsAt) {
-        return new Distributor(DISTRIBUTOR_ID, "Distributor A", contractStartsAt, contractEndsAt,
-                Instant.parse("2026-01-01T00:00:00Z"));
+        Instant start = Instant.parse("2026-01-01T00:00:00Z");
+        return new Distributor(DISTRIBUTOR_ID, "Distributor A", start, contractEndsAt, start);
     }
 
     private static Release release(Instant availableFrom, Instant availableUntil) {
