@@ -41,7 +41,7 @@ public class PlaybackService {
         if (job == null || job.getStatus() != TranscodeJobStatus.SUCCEEDED) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "The latest transcode has not succeeded.");
         }
-        if (!ReleaseService.playable(playback.getRelease(), playback.getDistributor(), job, Instant.now())) {
+        if (!PlaybackPolicy.isPlayable(playback.getRelease(), playback.getDistributor(), job, Instant.now())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "This track is outside its playback period.");
         }
 
